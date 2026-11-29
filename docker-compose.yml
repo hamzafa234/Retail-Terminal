@@ -18,6 +18,8 @@ services:
 
   app:
     build: .
+    stdin_open: true   # keep stdin open so the CLI's input() prompts work
+    tty: true
     env_file: .env
     environment:
       DB_HOST: db

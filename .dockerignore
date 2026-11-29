@@ -1,8 +1,9 @@
 .env
 .git
 .gitignore
-__pycache__/
-*.pyc
+**/__pycache__/
+**/*.pyc
+**/.DS_Store
 .venv/
 venv/
 .pytest_cache/
@@ -10,5 +11,5 @@ venv/
 .idea/
 *.log
 requirements-dev.txt
-pytest.ini 
-tests/ 
+pytest.ini
+tests/

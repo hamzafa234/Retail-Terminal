@@ -9,7 +9,6 @@ WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fin_data')\gexec
 create table calc (
     id serial primary key,
     statement_date date not null,
-    beta decimal(10, 4),
     market_cap bigint,
     unique(statement_date),
     riskfreerate NUMERIC(10, 6),

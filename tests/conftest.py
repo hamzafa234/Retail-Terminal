@@ -48,7 +48,7 @@ def _create_schema():
     cur.execute("""
         CREATE TABLE calc (
             id INT PRIMARY KEY, statement_date DATE,
-            volatility NUMERIC, beta NUMERIC, share_price NUMERIC, riskfreerate NUMERIC,
+            volatility NUMERIC, share_price NUMERIC, riskfreerate NUMERIC,
             default_point NUMERIC, market_cap NUMERIC, market_val_assets NUMERIC,
             asset_vol NUMERIC, distance_to_default NUMERIC, dtd_value NUMERIC
         )

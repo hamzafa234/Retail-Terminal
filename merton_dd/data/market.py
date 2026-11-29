@@ -1,8 +1,7 @@
-"""Market data from Yahoo Finance: prices, betas, Treasury yields."""
+"""Market data from Yahoo Finance: prices and Treasury yields."""
 from datetime import timedelta
 from typing import List, Optional
 
-import numpy as np
 import pandas as pd
 import yfinance as yf
 
@@ -36,39 +35,6 @@ def get_closing_prices(ticker_symbol: str, target_dates: list) -> List[Optional[
         left_on="requested_date", right_on="Date", direction="forward",
     )
     return merged.sort_values("original_order")["Close"].round(3).tolist()
-
-
-def get_betas(ticker: str, dates: list, benchmark: str = "^GSPC", years: int = 3) -> List[Optional[float]]:
-    """Trailing `years`-year beta vs `benchmark`, as of each date."""
-    if not dates:
-        return []
-
-    data = yf.download(
-        [ticker, benchmark],
-        start=min(dates) - timedelta(days=years * 365 + 15),
-        end=max(dates) + timedelta(days=2),
-        progress=False,
-        auto_adjust=False,
-    )
-    if data.empty:
-        return [None] * len(dates)
-
-    close = data["Adj Close"] if "Adj Close" in data else data["Close"]
-    returns = close.pct_change().dropna()
-
-    betas: List[Optional[float]] = []
-    for d in dates:
-        end = pd.Timestamp(d)
-        window = returns.loc[end - timedelta(days=years * 365):end]
-        if len(window) < years * 150:
-            betas.append(None)
-            continue
-        try:
-            cov = np.cov(window[ticker], window[benchmark])
-            betas.append(float(round(cov[0, 1] / cov[1, 1], 4)))  # plain float for psycopg2
-        except (ZeroDivisionError, KeyError, ValueError):
-            betas.append(None)
-    return betas
 
 
 def get_treasury_yields(target_dates: list) -> List[Optional[float]]:

@@ -46,7 +46,6 @@ def run_result(test_db, monkeypatch):
     monkeypatch.setattr(pipeline, "get_last_nyse_close_date", lambda: LATEST)
     monkeypatch.setattr(pipeline, "equity_volatilities", lambda t, ds: [VOL[d] for d in ds])
     monkeypatch.setattr(pipeline, "get_closing_prices", lambda t, ds: [PRICE[d] for d in ds])
-    monkeypatch.setattr(pipeline, "get_betas", lambda t, ds: [1.0] * len(ds))
     monkeypatch.setattr(pipeline, "get_treasury_yields", lambda ds: [0.04] * len(ds))
 
     dates, probs = pipeline.run("TEST", 5)

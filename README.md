@@ -42,7 +42,7 @@ merton_dd/
 ├── data/
 │   ├── sec.py             EDGAR fetch + parsing into per-period rows
 │   ├── sec_tags.py        XBRL tag fallbacks (edit this to add tags)
-│   ├── market.py          prices, betas, Treasury yields (yfinance)
+│   ├── market.py          prices, Treasury yields (yfinance)
 │   └── trading_calendar.py NYSE trading-day helpers
 ├── db/
 │   ├── connection.py      one connect() + a transaction() context manager
@@ -59,7 +59,6 @@ merton_dd/
 |---|---|
 | `get_comp_fin` | `data.sec.get_company_financials` |
 | `get_closing_prices_list` | `data.market.get_closing_prices` |
-| `get_betas_for_dates` | `data.market.get_betas` |
 | `get_treasury_yield_list_fast` | `data.market.get_treasury_yields` |
 | `get_last_nyse_open_date` | `data.trading_calendar.get_last_nyse_close_date` |
 | `calculate_equity_volatility` | `models.volatility.annualized_volatility` |

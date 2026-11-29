@@ -9,7 +9,7 @@ from typing import List, Tuple
 
 import numpy as np
 
-from merton_dd.data.market import get_betas, get_closing_prices, get_treasury_yields
+from merton_dd.data.market import get_closing_prices, get_treasury_yields
 from merton_dd.data.sec import get_company_financials
 from merton_dd.data.trading_calendar import get_last_n_trading_days, get_last_nyse_close_date
 from merton_dd.db import calc as calc_db
@@ -39,7 +39,6 @@ def equity_volatilities(ticker: str, dates: List[date]) -> List[float]:
 
 def write_market_inputs(ticker: str, ids: List[int], dates: List[date]) -> None:
     calc_db.write_column("volatility", zip(ids, equity_volatilities(ticker, dates)))
-    calc_db.write_column("beta", zip(ids, get_betas(ticker, dates)))
     calc_db.write_column("share_price", zip(ids, get_closing_prices(ticker, dates)))
     calc_db.write_column("riskfreerate", zip(ids, get_treasury_yields(dates)))
 

@@ -1,0 +1,364 @@
+# merton_dd architecture
+
+Diagrams are Mermaid; they render on GitHub and in VS Code (with a Mermaid extension).
+
+1. [Components](#1-components) — modules and the external systems they talk to
+2. [Module / class diagram](#2-module--class-diagram) — every module and its public functions
+3. [Sequence of one run](#3-sequence-of-one-run) — what `pipeline.run()` does, in order
+4. [Database schema](#4-database-schema) — tables and how they join
+5. [Life of a calc row](#5-life-of-a-calc-row) — how each column gets filled in
+6. [Deployment](#6-deployment) — Docker Compose
+
+---
+
+## 1. Components
+
+```mermaid
+flowchart LR
+    user([User at terminal])
+
+    subgraph app["merton_dd (Python)"]
+        cli["cli.py<br/>prompts + entry point"]
+        pipeline["pipeline.py<br/>orchestrates the run"]
+        plotting["plotting.py<br/>terminal chart"]
+
+        subgraph data["data/"]
+            sec["sec.py + sec_tags.py"]
+            market["market.py"]
+            cal["trading_calendar.py"]
+        end
+
+        subgraph models["models/"]
+            merton["merton.py"]
+            vol["volatility.py"]
+        end
+
+        subgraph db["db/"]
+            statements["statements.py"]
+            calc["calc.py"]
+            conn["connection.py"]
+        end
+
+        config["config.py<br/>reads .env"]
+    end
+
+    edgar[("SEC EDGAR<br/>XBRL companyfacts")]
+    yahoo[("Yahoo Finance<br/>prices + ^TNX")]
+    nyse[("NYSE calendar<br/>pandas_market_calendars")]
+    pg[("PostgreSQL 17")]
+
+    user --> cli --> pipeline
+    cli --> plotting --> user
+    pipeline --> sec & market & cal
+    pipeline --> merton & vol
+    pipeline --> statements & calc
+    statements & calc --> conn --> pg
+    sec -- requests --> edgar
+    market -- yfinance --> yahoo
+    cal --> nyse
+    sec & conn --> config
+```
+
+---
+
+## 2. Module / class diagram
+
+Python modules shown as classes; the "methods" are module-level functions.
+
+```mermaid
+classDiagram
+    direction LR
+
+    class cli {
+        +main()
+        +prompt_ticker() str
+        +prompt_years(low, high) int
+    }
+
+    class pipeline {
+        +HORIZON_YEARS = 1
+        +run(ticker, years) tuple
+        +load_statements(ticker, years)
+        +equity_volatilities(ticker, dates) list~float~
+        +write_market_inputs(ticker, ids, dates)
+        +solve_and_store_assets()
+        +store_default_probabilities()
+    }
+
+    class plotting {
+        +plot_default_probabilities(dates, probabilities)
+    }
+
+    class sec {
+        +lookup_cik(ticker) str
+        +fetch_us_gaap_facts(cik) dict
+        +get_company_financials(ticker, statement_type, years) list~dict~
+        -_values_from_fallbacks(facts, tags)
+        -_fill_by_keyword_scan(periods, facts, field, ...)
+    }
+
+    class sec_tags {
+        +TAG_MAP
+        +BROAD_FALLBACKS
+    }
+
+    class market {
+        +get_price_history(ticker, start, end) DataFrame
+        +closes_on(history, dates) list~float~
+        +get_closing_prices(ticker, dates) list~float~
+        +get_treasury_yields(dates) list~float~
+    }
+
+    class trading_calendar {
+        +get_nyse_trading_dates(start, end) list
+        +get_last_n_trading_days(end_date, n=252) list
+        +get_last_nyse_close_date() date
+    }
+
+    class merton {
+        +solve_merton(E, sigma_E, D, r, T) tuple
+        +default_probabilities(dds) list~float~
+        -_solve_one(E, sigma_E, D, r, T)
+    }
+
+    class volatility {
+        +TRADING_DAYS_PER_YEAR = 252
+        +annualized_volatility(prices) float
+    }
+
+    class statements {
+        +clear_database()
+        +insert_statements(rows, statement_type)
+        +sync_calc_dates()
+        +prepare_dates(latest) list~tuple~
+    }
+
+    class calc {
+        +write_column(column, values_by_id)
+        +compute_default_points()
+        +compute_market_caps()
+        +remove_rows_without_default_point()
+        +load_merton_inputs() list
+        +compute_distance_to_default() list~tuple~
+        +load_results() list~tuple~
+    }
+
+    class connection {
+        +connect() connection
+        +transaction(label) cursor
+    }
+
+    class config {
+        +DB_NAME, DB_USER, DB_PASSWORD
+        +DB_HOST, DB_PORT
+        +SEC_HEADERS
+    }
+
+    cli --> pipeline
+    cli --> plotting
+    pipeline --> sec
+    pipeline --> market
+    pipeline --> trading_calendar
+    pipeline --> merton
+    pipeline --> volatility
+    pipeline --> statements
+    pipeline --> calc
+    sec --> sec_tags
+    sec --> config
+    statements --> connection
+    calc --> connection
+    connection --> config
+```
+
+---
+
+## 3. Sequence of one run
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant CLI as cli
+    participant P as pipeline
+    participant SEC as data.sec
+    participant CAL as trading_calendar
+    participant MKT as data.market
+    participant ST as db.statements
+    participant C as db.calc
+    participant M as models
+    participant DB as PostgreSQL
+    participant EXT as SEC / Yahoo
+
+    U->>CLI: ticker, years
+    CLI->>P: run(ticker, years)
+
+    rect rgb(235, 242, 255)
+    note over P,DB: 1. load_statements
+    P->>ST: clear_database()
+    ST->>DB: TRUNCATE all 4 tables
+    loop income, cashflow, balance
+        P->>SEC: get_company_financials(ticker, type, years)
+        SEC->>EXT: company_tickers.json → CIK
+        SEC->>EXT: companyfacts/CIK.json
+        SEC-->>P: rows (one per period, newest first)
+        P->>ST: insert_statements(rows, type)
+        ST->>DB: INSERT ... VALUES
+    end
+    P->>ST: sync_calc_dates()
+    end
+
+    rect rgb(235, 255, 240)
+    note over P,DB: 2. prepare_dates
+    P->>CAL: get_last_nyse_close_date()
+    P->>ST: prepare_dates(latest)
+    ST->>DB: keep dates in all 3 statements,<br/>insert "latest" as id 1,<br/>reseed calc
+    ST-->>P: [(id, date), ...]
+    end
+
+    rect rgb(255, 248, 230)
+    note over P,EXT: 3. write_market_inputs
+    P->>CAL: get_last_n_trading_days(d) for each date
+    P->>MKT: get_price_history(ticker, earliest, latest)
+    MKT->>EXT: ONE yfinance request
+    P->>MKT: closes_on(history, window) per date
+    P->>M: annualized_volatility(prices) per date
+    P->>C: write_column("volatility", ...)
+    P->>MKT: get_closing_prices(ticker, dates)
+    MKT->>EXT: yfinance request
+    P->>C: write_column("share_price", ...)
+    P->>MKT: get_treasury_yields(dates)
+    MKT->>EXT: yfinance ^TNX
+    P->>C: write_column("riskfreerate", ...)
+    end
+
+    rect rgb(250, 235, 255)
+    note over P,DB: 4. SQL-side inputs
+    P->>C: compute_default_points()
+    P->>C: compute_market_caps()
+    P->>C: remove_rows_without_default_point()
+    end
+
+    rect rgb(255, 235, 235)
+    note over P,DB: 5. Solve Merton
+    P->>C: load_merton_inputs()
+    C-->>P: (id, E, σE, D, r) rows
+    P->>M: solve_merton(E, σE, D, r, T=1)
+    M-->>P: V_A, σA (fsolve per row)
+    P->>C: write_column("market_val_assets" / "asset_vol")
+    P->>C: compute_distance_to_default()
+    C-->>P: [(id, DD)]
+    P->>M: default_probabilities(DDs) = N(-DD)
+    P->>C: write_column("dtd_value", ...)
+    end
+
+    P->>C: load_results()
+    C-->>P: [(date, PD)]
+    P-->>CLI: dates, probabilities
+    CLI->>U: plot_default_probabilities (plotext)
+```
+
+---
+
+## 4. Database schema
+
+The three statement tables hold raw SEC data; `calc` holds model inputs and
+outputs. Rows are joined by `id` and/or `statement_date` (there are no
+declared foreign keys — the code keeps them aligned).
+
+```mermaid
+erDiagram
+    income_statement ||--|| calc : "id / statement_date"
+    balance_sheet    ||--|| calc : "statement_date"
+    cashflow_statement ||--|| calc : "statement_date"
+
+    calc {
+        serial id PK
+        date statement_date UK
+        numeric riskfreerate "Treasury ^TNX / 100"
+        numeric volatility "equity sigma_E"
+        decimal share_price
+        bigint market_cap "E = price x shares"
+        bigint default_point "D = CL + 0.5 LTD"
+        bigint market_val_assets "V_A (solved)"
+        numeric asset_vol "sigma_A (solved)"
+        decimal distance_to_default "DD"
+        decimal dtd_value "PD = N(-DD)"
+    }
+
+    income_statement {
+        serial id PK
+        date statement_date UK
+        bigint revenue
+        bigint net_income
+        bigint shares_outstanding "used for market_cap"
+        string etc "17 fields total"
+    }
+
+    balance_sheet {
+        serial id PK
+        date statement_date UK
+        bigint total_current_liabilities "used for D"
+        bigint long_term_debt "used for D"
+        bigint total_assets
+        string etc "30 fields total"
+    }
+
+    cashflow_statement {
+        serial id PK
+        date statement_date UK
+        bigint operating_cash_flow
+        bigint free_cash_flow
+        string etc "23 fields total"
+    }
+```
+
+---
+
+## 5. Life of a calc row
+
+Each `calc` row is one statement date. Its columns are filled step by step;
+rows that can't be completed are dropped or left without a result.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Seeded: prepare_dates()<br/>id + statement_date
+    Seeded --> MarketInputs: write_market_inputs()<br/>volatility, share_price, riskfreerate
+    MarketInputs --> Derived: compute_default_points()<br/>compute_market_caps()
+    Derived --> Deleted: default_point = 0
+    Derived --> Solved: solve_merton()<br/>market_val_assets, asset_vol
+    Derived --> Skipped: any input NULL<br/>(filtered by load_merton_inputs)
+    Solved --> HasDD: compute_distance_to_default()
+    HasDD --> HasPD: dtd_value = N(-DD)
+    Solved --> Skipped: DD undefined (NULL)
+    HasPD --> [*]: load_results() → plot
+    Deleted --> [*]
+    Skipped --> [*]
+```
+
+---
+
+## 6. Deployment
+
+```mermaid
+flowchart LR
+    subgraph host["Your machine"]
+        term([Terminal])
+        envf[".env"]
+        schema["db/schema.sql"]
+    end
+
+    subgraph compose["docker compose"]
+        app["app<br/>python:3.12-slim<br/>python3 main.py<br/>stdin_open + tty"]
+        dbs["db<br/>postgres:17<br/>healthcheck: pg_isready"]
+        vol[("volume: pgdata")]
+    end
+
+    term -- "docker compose run --rm app" --> app
+    envf -. env_file .-> app
+    envf -. "POSTGRES_* vars" .-> dbs
+    schema -. "initdb on first start" .-> dbs
+    app -- "DB_HOST=db:5432<br/>(waits for healthy)" --> dbs
+    dbs --- vol
+    term -. "localhost:5433" .-> dbs
+    app -- internet --> ext[("SEC EDGAR<br/>Yahoo Finance")]
+```

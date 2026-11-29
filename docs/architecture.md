@@ -129,8 +129,7 @@ classDiagram
     class statements {
         +clear_database()
         +insert_statements(rows, statement_type)
-        +sync_calc_dates()
-        +prepare_dates(latest) list~tuple~
+        +build_calc_rows(latest) list~date~
     }
 
     class calc {
@@ -204,15 +203,14 @@ sequenceDiagram
         P->>ST: insert_statements(rows, type)
         ST->>DB: INSERT ... VALUES
     end
-    P->>ST: sync_calc_dates()
     end
 
     rect rgb(235, 255, 240)
-    note over P,DB: 2. prepare_dates
+    note over P,DB: 2. build_calc_rows
     P->>CAL: get_last_nyse_close_date()
-    P->>ST: prepare_dates(latest)
-    ST->>DB: keep dates in all 3 statements,<br/>insert "latest" as id 1,<br/>reseed calc
-    ST-->>P: [(id, date), ...]
+    P->>ST: build_calc_rows(latest)
+    ST->>DB: keep filings in all 3 statements,<br/>one calc row per filing,<br/>plus latest row → most recent filing
+    ST-->>P: [date, ...] newest first
     end
 
     rect rgb(255, 248, 230)
@@ -241,12 +239,12 @@ sequenceDiagram
     rect rgb(255, 235, 235)
     note over P,DB: 5. Solve Merton
     P->>C: load_merton_inputs()
-    C-->>P: (id, E, σE, D, r) rows
+    C-->>P: (date, E, σE, D, r) rows
     P->>M: solve_merton(E, σE, D, r, T=1)
     M-->>P: V_A, σA (fsolve per row)
     P->>C: write_column("market_val_assets" / "asset_vol")
     P->>C: compute_distance_to_default()
-    C-->>P: [(id, DD)]
+    C-->>P: [(date, DD)]
     P->>M: default_probabilities(DDs) = N(-DD)
     P->>C: write_column("dtd_value", ...)
     end
@@ -261,22 +259,25 @@ sequenceDiagram
 
 ## 4. Database schema
 
-The three statement tables hold raw SEC data; `calc` holds model inputs and
-outputs. Rows are joined by `id` and/or `statement_date` (there are no
-declared foreign keys — the code keeps them aligned).
+The three statement tables hold raw SEC filings only, each unique on
+`statement_date`. `calc` holds model inputs and outputs, one row per valuation
+date. Its `filing_date` is a **foreign key to all three statement tables**: it
+names the filing whose share count and liabilities the row uses. Quarterly rows
+point at their own filing; the latest-close row points at the most recent one,
+so one filing backs zero, one or two calc rows.
 
 ```mermaid
 erDiagram
-    income_statement ||--|| calc : "id / statement_date"
-    balance_sheet    ||--|| calc : "statement_date"
-    cashflow_statement ||--|| calc : "statement_date"
+    income_statement   ||--o{ calc : "statement_date = filing_date"
+    balance_sheet      ||--o{ calc : "statement_date = filing_date"
+    cashflow_statement ||--o{ calc : "statement_date = filing_date"
 
     calc {
-        serial id PK
-        date statement_date UK
+        date statement_date PK "valuation date"
+        date filing_date FK "filing whose figures are used"
         numeric riskfreerate "Treasury ^TNX / 100"
         numeric volatility "equity sigma_E"
-        decimal share_price
+        decimal share_price "on statement_date"
         bigint market_cap "E = price x shares"
         bigint default_point "D = CL + 0.5 LTD"
         bigint market_val_assets "V_A (solved)"
@@ -286,7 +287,7 @@ erDiagram
     }
 
     income_statement {
-        serial id PK
+        serial id PK "internal only"
         date statement_date UK
         bigint revenue
         bigint net_income
@@ -295,7 +296,7 @@ erDiagram
     }
 
     balance_sheet {
-        serial id PK
+        serial id PK "internal only"
         date statement_date UK
         bigint total_current_liabilities "used for D"
         bigint long_term_debt "used for D"
@@ -304,7 +305,7 @@ erDiagram
     }
 
     cashflow_statement {
-        serial id PK
+        serial id PK "internal only"
         date statement_date UK
         bigint operating_cash_flow
         bigint free_cash_flow
@@ -321,7 +322,7 @@ rows that can't be completed are dropped or left without a result.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Seeded: prepare_dates()<br/>id + statement_date
+    [*] --> Seeded: build_calc_rows()<br/>statement_date + filing_date
     Seeded --> MarketInputs: write_market_inputs()<br/>volatility, share_price, riskfreerate
     MarketInputs --> Derived: compute_default_points()<br/>compute_market_caps()
     Derived --> Deleted: default_point = 0

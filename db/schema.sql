@@ -4,23 +4,6 @@ SELECT 'CREATE DATABASE fin_data'
 WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fin_data')\gexec
 \c fin_data
 
-
-
-create table calc (
-    id serial primary key,
-    statement_date date not null,
-    market_cap bigint,
-    unique(statement_date),
-    riskfreerate NUMERIC(10, 6),
-    volatility NUMERIC(10, 9),
-    share_price decimal(10, 4),
-    market_val_assets BIGINT,
-    asset_vol NUMERIC(10, 9),
-    default_point BIGINT,
-    distance_to_default decimal(10, 4),
-    dtd_value decimal(10, 4)
-);
-
 create table income_statement (
     id serial primary key,
     statement_date date not null,
@@ -114,4 +97,25 @@ create table balance_sheet (
 create index idx_income_statement_date on income_statement(statement_date);
 create index idx_cashflow_statement_date on cashflow_statement(statement_date);
 create index idx_balance_sheet_date on balance_sheet(statement_date);
-create index idx_calc_date on calc(statement_date);
+
+-- model inputs and outputs: one row per valuation date
+-- filing_date = the SEC filing whose figures the row uses (its own, or for the
+-- latest-close row, the most recent one). Must exist in all three statements.
+create table calc (
+    statement_date date primary key,
+    filing_date date not null,
+    market_cap bigint,
+    riskfreerate NUMERIC(10, 6),
+    volatility NUMERIC(10, 9),
+    share_price decimal(10, 4),
+    market_val_assets BIGINT,
+    asset_vol NUMERIC(10, 9),
+    default_point BIGINT,
+    distance_to_default decimal(10, 4),
+    dtd_value decimal(10, 4),
+    foreign key (filing_date) references income_statement(statement_date),
+    foreign key (filing_date) references balance_sheet(statement_date),
+    foreign key (filing_date) references cashflow_statement(statement_date)
+);
+
+create index idx_calc_filing_date on calc(filing_date);

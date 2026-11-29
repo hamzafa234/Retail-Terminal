@@ -4,7 +4,7 @@ replaced by fake data that has known answers.
 
 The fake data deliberately reproduces the situations that used to put values
 on the wrong rows:
-  * one quarter has no balance sheet -> dropped by the date sync -> gap in calc ids
+  * one quarter has no balance sheet -> dropped by the date sync
   * one quarter has zero liabilities and debt -> default_point 0 -> row deleted
 """
 from datetime import date
@@ -52,28 +52,48 @@ def run_result(test_db, monkeypatch):
 
     conn = connect()
     cur = conn.cursor()
-    cur.execute("""SELECT id, statement_date, share_price, volatility, market_cap,
+    cur.execute("""SELECT statement_date, filing_date, share_price, volatility, market_cap,
                           default_point, market_val_assets, dtd_value
-                   FROM calc ORDER BY id""")
-    rows = {r[1]: r for r in cur.fetchall()}
+                   FROM calc ORDER BY statement_date DESC""")
+    rows = {r[0]: r for r in cur.fetchall()}
+    cur.execute("SELECT statement_date FROM income_statement ORDER BY statement_date DESC")
+    income_dates = [r[0] for r in cur.fetchall()]
     conn.close()
-    return dates, probs, rows
+    return dates, probs, rows, income_dates
 
 
 def test_unusable_quarters_are_removed(run_result):
-    _, _, rows = run_result
+    _, _, rows, _ = run_result
     assert set(rows) == {LATEST, Q1, Q4}   # Q2: no balance sheet, Q3: default point 0
 
 
-def test_ids_have_gaps(run_result):
-    """Sanity check that this test actually exercises the gap case."""
-    _, _, rows = run_result
-    ids = sorted(r[0] for r in rows.values())
-    assert ids != list(range(1, len(ids) + 1))
+def test_statement_tables_hold_only_real_filings(run_result):
+    """No synthetic 'latest' row and no copied figures in the raw SEC tables."""
+    *_, income_dates = run_result
+    assert income_dates == [Q1, Q3, Q4]   # Q2 dropped by the date sync; LATEST never inserted
+
+
+def test_each_row_points_at_its_filing(run_result):
+    _, _, rows, _ = run_result
+    assert rows[LATEST][1] == Q1           # latest close uses the most recent filing
+    for d in (Q1, Q4):
+        assert rows[d][1] == d
+
+
+def test_calc_rejects_a_filing_that_is_not_in_every_statement(run_result):
+    import psycopg2
+    conn = connect()
+    try:
+        with pytest.raises(psycopg2.errors.ForeignKeyViolation):
+            conn.cursor().execute(
+                "INSERT INTO calc (statement_date, filing_date) VALUES (%s, %s)", (date(2027, 1, 1), Q2))
+    finally:
+        conn.rollback()
+        conn.close()
 
 
 def test_every_value_lands_on_its_own_date(run_result):
-    _, _, rows = run_result
+    _, _, rows, _ = run_result
     for d, (_, _, price, vol, cap, *_rest) in rows.items():
         shares = SHARES[Q1] if d == LATEST else SHARES[d]   # latest reuses the last quarter
         assert float(price) == PRICE[d]
@@ -82,21 +102,21 @@ def test_every_value_lands_on_its_own_date(run_result):
 
 
 def test_default_points(run_result):
-    _, _, rows = run_result
+    _, _, rows, _ = run_result
     assert float(rows[Q1][5]) == LIABILITIES[Q1] + 0.5 * DEBT[Q1]
     assert float(rows[Q4][5]) == LIABILITIES[Q4] + 0.5 * DEBT[Q4]
     assert rows[LATEST][5] == rows[Q1][5]   # latest copies the last quarter
 
 
 def test_every_remaining_row_is_solved(run_result):
-    _, _, rows = run_result
+    _, _, rows, _ = run_result
     for r in rows.values():
         assert r[6] is not None and float(r[6]) > 0    # market value of assets
         assert r[7] is not None                         # default probability
 
 
 def test_returned_results_match_the_table(run_result):
-    dates, probs, rows = run_result
+    dates, probs, rows, _ = run_result
     assert dates == [LATEST, Q1, Q4]     # newest first
     assert len(probs) == len(dates)
     assert probs == [float(rows[d][7]) for d in dates]

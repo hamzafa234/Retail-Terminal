@@ -1,6 +1,6 @@
 """Reads/writes for the income_statement, balance_sheet and cashflow_statement tables."""
 from datetime import date
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional
 
 from psycopg2 import extras, sql
 
@@ -13,14 +13,6 @@ STATEMENT_TABLES = {
 }
 
 ALL_TABLES = ["calc", "income_statement", "cashflow_statement", "balance_sheet"]
-
-INCOME_COLUMNS = [
-    "revenue", "cost_of_revenue", "gross_profit", "operating_expenses",
-    "research_development", "selling_general_administrative", "operating_income",
-    "interest_expense", "interest_income", "other_income_expense", "income_before_tax",
-    "income_tax_expense", "net_income", "eps", "diluted_eps", "shares_outstanding",
-    "diluted_shares_outstanding",
-]
 
 _COMMON_DATES_CTE = """
     WITH common_dates AS (
@@ -39,29 +31,23 @@ SYNC_DATES_SQL = ";\n".join(
     for table in ("income_statement", "balance_sheet", "cashflow_statement")
 ) + ";"
 
-SHIFT_IDS_SQL = """
-    UPDATE income_statement SET id = -id - 1;
-    UPDATE income_statement SET id = -id;
+# One calc row per filing, valued on its own period-end date.
+SEED_FILING_ROWS_SQL = """
+    INSERT INTO calc (statement_date, filing_date)
+    SELECT statement_date, statement_date FROM income_statement;
 """
 
-INSERT_LATEST_SQL = "INSERT INTO income_statement (id, statement_date) VALUES (1, %s);"
-
-COPY_ROW_2_TO_1_SQL = (
-    "UPDATE income_statement AS target SET ({cols}) = "
-    "(SELECT {coalesced} FROM income_statement WHERE id = 2) "
-    "WHERE target.id = 1;"
-).format(
-    cols=", ".join(INCOME_COLUMNS),
-    coalesced=", ".join(f"COALESCE({c}, 0)" for c in INCOME_COLUMNS),
-)
-
-RESEED_CALC_SQL = """
-    DELETE FROM calc;
-    INSERT INTO calc (id, statement_date)
-    SELECT id, statement_date FROM income_statement ORDER BY id;
+# Plus a row for today's valuation date, using the most recent filing on or
+# before it. Skipped if there is no such filing or the date is already a row.
+SEED_LATEST_ROW_SQL = """
+    INSERT INTO calc (statement_date, filing_date)
+    SELECT %(latest)s, MAX(statement_date) FROM income_statement
+    WHERE statement_date <= %(latest)s
+    HAVING MAX(statement_date) IS NOT NULL
+    ON CONFLICT (statement_date) DO NOTHING;
 """
 
-FETCH_CALC_ROWS_SQL = "SELECT id, statement_date FROM calc ORDER BY id;"
+FETCH_CALC_DATES_SQL = "SELECT statement_date FROM calc ORDER BY statement_date DESC;"
 
 
 def clear_database() -> None:
@@ -92,33 +78,21 @@ def insert_statements(data_list: List[Dict[str, Any]], statement_type: str) -> N
         extras.execute_values(cur, query, rows, page_size=1000)
 
 
-def sync_calc_dates() -> None:
-    """Fill calc.statement_date from income_statement where it's missing."""
-    with transaction() as cur:
-        cur.execute("""
-            UPDATE calc
-            SET statement_date = inc.statement_date
-            FROM income_statement AS inc
-            WHERE calc.id = inc.id AND calc.statement_date IS NULL;
-        """)
-
-
-def prepare_dates(latest: date) -> List[Tuple[int, date]]:
+def build_calc_rows(latest: Optional[date]) -> List[date]:
     """
-    Drops dates not present in all three statements, inserts `latest` as id 1 in
-    income_statement (copying id 2's figures into it), re-seeds calc with the
-    income_statement ids/dates, and returns the calc rows as (id, date), newest first.
+    Drops filings not present in all three statements, then seeds calc with one
+    row per remaining filing plus one for `latest` (the last NYSE close), which
+    uses the most recent filing's figures via calc.filing_date.
 
-    The ids are returned because they can have gaps (rows dropped by the date
-    sync above), so a value's list position is not its id.
+    The statement tables are left holding only real SEC filings.
+    Returns the calc valuation dates, newest first.
     """
-    rows: List[Tuple[int, date]] = []
+    dates: List[date] = []
     with transaction() as cur:
         cur.execute(SYNC_DATES_SQL)
-        cur.execute(SHIFT_IDS_SQL)
-        cur.execute(INSERT_LATEST_SQL, (latest,))
-        cur.execute(COPY_ROW_2_TO_1_SQL)
-        cur.execute(RESEED_CALC_SQL)
-        cur.execute(FETCH_CALC_ROWS_SQL)
-        rows = [(row[0], row[1]) for row in cur.fetchall()]
-    return rows
+        cur.execute(SEED_FILING_ROWS_SQL)
+        if latest is not None:
+            cur.execute(SEED_LATEST_ROW_SQL, {"latest": latest})
+        cur.execute(FETCH_CALC_DATES_SQL)
+        dates = [row[0] for row in cur.fetchall()]
+    return dates

@@ -65,7 +65,7 @@ merton_dd/
 | `get_probabilities` | `models.merton.default_probabilities` |
 | `cleardatabase` | `db.statements.clear_database` |
 | `insert_multiple_statements` | `db.statements.insert_statements` |
-| `copy_dates` | `db.statements.prepare_dates` |
+| `copy_dates` | `db.statements.build_calc_rows` |
 | `insert_into_db` | `db.calc.write_column` |
 | `find_default_point` | `db.calc.compute_default_points` |
 | `copy_cap` | `db.calc.compute_market_caps` |
@@ -76,7 +76,9 @@ Removed as unused: `tracked_get` / `total_bytes` (nothing called it, so the "Tot
 
 ## How values stay on the right row
 
-`calc.id` can have gaps: the date sync drops quarters missing from any statement, and rows with `default_point = 0` are deleted. So nothing is ever matched up by list position. `prepare_dates()` returns `(id, date)` pairs, `write_column()` takes `(id, value)` pairs, and the Merton solver reads its inputs straight from `calc` (with their ids) after bad rows are removed. Rows missing an input are skipped instead of crashing the solver.
+Every table is keyed by `statement_date`. `calc` has one row per valuation date (its primary key) and a `filing_date` column naming the SEC filing whose figures it uses; `filing_date` is a foreign key to all three statement tables, so Postgres rejects a row whose filing isn't in every statement.
+
+Nothing is ever matched up by list position or by surrogate `id`. `build_calc_rows()` returns the valuation dates, `write_column()` takes `(statement_date, value)` pairs, and the Merton solver reads its inputs straight from `calc` (with their dates) after bad rows are removed. Rows missing an input are skipped instead of crashing the solver.
 
 ## Fixed bugs (from the original `main.py`)
 
@@ -85,4 +87,6 @@ Removed as unused: `tracked_get` / `total_bytes` (nothing called it, so the "Tot
 
 ## Worth knowing
 
-Row `id = 1` (the latest trading day) reuses the previous quarter's statements and default point by design.
+The latest-trading-day row in `calc` has no filing of its own: its `filing_date` is the most recent filing, so it uses that quarter's share count and default point with the current share price. The statement tables only ever hold real SEC filings.
+
+If your Docker database was created with the old schema, recreate it so `schema.sql` runs again: `docker compose down -v && docker compose up -d db` (this wipes the volume; the app clears its tables on every run anyway).

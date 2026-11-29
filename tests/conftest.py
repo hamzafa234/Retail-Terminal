@@ -44,13 +44,16 @@ def _create_schema():
     cur.execute("DROP TABLE IF EXISTS calc, income_statement, balance_sheet, cashflow_statement")
     for kind, table in STATEMENT_TABLES.items():
         cols = ", ".join(f"{c} NUMERIC" for c in TAG_MAP[kind])
-        cur.execute(f"CREATE TABLE {table} (id SERIAL PRIMARY KEY, statement_date DATE, {cols})")
+        cur.execute(f"CREATE TABLE {table} (id SERIAL PRIMARY KEY, statement_date DATE UNIQUE, {cols})")
     cur.execute("""
         CREATE TABLE calc (
-            id INT PRIMARY KEY, statement_date DATE,
+            statement_date DATE PRIMARY KEY, filing_date DATE NOT NULL,
             volatility NUMERIC, share_price NUMERIC, riskfreerate NUMERIC,
             default_point NUMERIC, market_cap NUMERIC, market_val_assets NUMERIC,
-            asset_vol NUMERIC, distance_to_default NUMERIC, dtd_value NUMERIC
+            asset_vol NUMERIC, distance_to_default NUMERIC, dtd_value NUMERIC,
+            FOREIGN KEY (filing_date) REFERENCES income_statement (statement_date),
+            FOREIGN KEY (filing_date) REFERENCES balance_sheet (statement_date),
+            FOREIGN KEY (filing_date) REFERENCES cashflow_statement (statement_date)
         )
     """)
     conn.commit()

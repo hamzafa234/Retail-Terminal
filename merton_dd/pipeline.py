@@ -9,7 +9,7 @@ from typing import List, Tuple
 
 import numpy as np
 
-from merton_dd.data.market import get_closing_prices, get_treasury_yields
+from merton_dd.data.market import closes_on, get_closing_prices, get_price_history, get_treasury_yields
 from merton_dd.data.sec import get_company_financials
 from merton_dd.data.trading_calendar import get_last_n_trading_days, get_last_nyse_close_date
 from merton_dd.db import calc as calc_db
@@ -29,12 +29,15 @@ def load_statements(ticker: str, years: int) -> None:
 
 
 def equity_volatilities(ticker: str, dates: List[date]) -> List[float]:
-    """Trailing one-year equity volatility as of each date."""
-    vols = []
-    for d in dates:
-        window = get_last_n_trading_days(d)
-        vols.append(annualized_volatility(get_closing_prices(ticker, window)))
-    return vols
+    """Trailing one-year equity volatility as of each date.
+
+    Fetches the full price history once, then slices each date's window locally.
+    """
+    if not dates:
+        return []
+    windows = [get_last_n_trading_days(d) for d in dates]
+    history = get_price_history(ticker, min(w[0] for w in windows), max(w[-1] for w in windows))
+    return [annualized_volatility(closes_on(history, window)) for window in windows]
 
 
 def write_market_inputs(ticker: str, ids: List[int], dates: List[date]) -> None:

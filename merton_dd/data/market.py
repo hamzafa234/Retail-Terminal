@@ -6,22 +6,40 @@ import pandas as pd
 import yfinance as yf
 
 
-def get_closing_prices(ticker_symbol: str, target_dates: list) -> List[Optional[float]]:
-    """Close on each target date, or the next trading day if the market was shut."""
-    if not target_dates:
-        return []
+def get_price_history(ticker_symbol: str, start, end) -> pd.DataFrame:
+    """One yfinance request for daily closes from start up to 8 days after end.
 
-    start = min(target_dates)
-    end = max(target_dates) + timedelta(days=8)
+    Returns a DataFrame with "Date" and "Close" columns sorted by date (empty if
+    Yahoo has nothing). The 8-day tail lets closes_on() roll a date that falls on
+    a weekend/holiday forward to the next trading day.
+    """
     history = yf.Ticker(ticker_symbol).history(
-        start=start.strftime("%Y-%m-%d"), end=end.strftime("%Y-%m-%d")
+        start=start.strftime("%Y-%m-%d"),
+        end=(end + timedelta(days=8)).strftime("%Y-%m-%d"),
     )
     if history.empty:
-        return [None] * len(target_dates)
+        return pd.DataFrame(columns=["Date", "Close"])
 
     history.index = history.index.tz_localize(None)
     history = history[["Close"]].reset_index().sort_values("Date")
     history["Date"] = history["Date"].dt.as_unit("ns")
+    return history
+
+
+def get_closing_prices(ticker_symbol: str, target_dates: list) -> List[Optional[float]]:
+    """Close on each target date, or the next trading day if the market was shut."""
+    if not target_dates:
+        return []
+    history = get_price_history(ticker_symbol, min(target_dates), max(target_dates))
+    return closes_on(history, target_dates)
+
+
+def closes_on(history: pd.DataFrame, target_dates: list) -> List[Optional[float]]:
+    """Look up closes in an already-fetched history (no network), keeping input order."""
+    if not target_dates:
+        return []
+    if history.empty:
+        return [None] * len(target_dates)
 
     requests_df = pd.DataFrame({
         "requested_date": pd.to_datetime(target_dates),

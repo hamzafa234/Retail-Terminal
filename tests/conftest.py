@@ -44,7 +44,7 @@ def _create_schema():
     cur.execute("DROP TABLE IF EXISTS calc, income_statement, balance_sheet, cashflow_statement, debt_structure")
     with open(os.path.join(os.path.dirname(__file__), "..", "db", "schema.sql")) as f:
         schema = f.read()
-    cur.execute(schema[schema.index("create table debt_structure"):])   # same DDL as production
+    cur.execute(schema[schema.index("create table if not exists debt_structure"):])   # same DDL as production
     for kind, table in STATEMENT_TABLES.items():
         cols = ", ".join(f"{c} NUMERIC" for c in TAG_MAP[kind])
         cur.execute(f"CREATE TABLE {table} (id SERIAL PRIMARY KEY, statement_date DATE UNIQUE, {cols})")

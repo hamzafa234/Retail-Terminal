@@ -8,6 +8,7 @@ import requests
 from merton_dd import pipeline
 from merton_dd.data import bonds
 from merton_dd.data.sec import lookup_company_name
+from merton_dd.db.schema import ensure_schema
 from merton_dd.plotting import (
     plot_default_probabilities,
     print_bond_summary,
@@ -83,6 +84,7 @@ def choose_bond(ticker: str) -> Tuple[Optional[bonds.Bond], Optional[bonds.Finra
 
 
 def main() -> None:
+    ensure_schema()   # before any prompts, so a database problem shows up straight away
     ticker = prompt_ticker()
     if ticker is None:
         return

@@ -55,6 +55,7 @@ merton_dd/
 │   └── bonds.py           FINRA bond search + history, FRED Treasury curve, spread (also a standalone script)
 ├── db/
 │   ├── connection.py      one connect() + a transaction() context manager
+│   ├── schema.py          applies db/schema.sql on every start (creates or upgrades)
 │   ├── statements.py      statement tables: clear, insert, date alignment
 │   ├── calc.py            calc table: write a column, default point, market cap, DD, model inputs/results
 │   └── debt.py            debt_structure table + DebtStructure (maturity schedule)
@@ -100,7 +101,7 @@ Nothing is ever matched up by list position or by surrogate `id`. `build_calc_ro
 
 The latest-trading-day row in `calc` has no filing of its own: its `filing_date` is the most recent filing, so it uses that quarter's share count and default point with the current share price. The statement tables only ever hold real SEC filings.
 
-If your Docker database was created with the old schema, recreate it so `schema.sql` runs again: `docker compose down -v && docker compose up -d db` (this wipes the volume; the app clears its tables on every run anyway).
+The app applies `db/schema.sql` every time it starts (`merton_dd/db/schema.py`), creating the database and any missing tables or columns, so a new or older database is brought up to date with nothing to run by hand. Every statement in it is `if not exists`, so on an up-to-date database it does nothing. A database from before `calc` was keyed by date can't be upgraded in place: recreate it with `docker compose down -v && docker compose up -d db` (this wipes the volume; the app clears its tables on every run anyway).
 
 ## Merton and Black–Cox
 
@@ -111,15 +112,7 @@ Every run solves both closed-form models on the same inputs (market cap, equity 
 
 Both PDs are risk-neutral (asset drift = r). Black–Cox's PD is never below Merton's for the same firm. PDs are stored to 4 dp, so very safe firms show 0.0000 for both; the distance-to-default columns still show the difference.
 
-An existing database needs the four Black–Cox columns. Either recreate it (`docker compose down -v`), or add them in place:
-
-```sql
-ALTER TABLE calc
-  ADD COLUMN IF NOT EXISTS bc_market_val_assets BIGINT,
-  ADD COLUMN IF NOT EXISTS bc_asset_vol NUMERIC(10, 9),
-  ADD COLUMN IF NOT EXISTS bc_distance_to_default decimal(10, 4),
-  ADD COLUMN IF NOT EXISTS bc_default_prob decimal(10, 4);
-```
+An older database gets the four Black–Cox columns added automatically the next time the app starts.
 
 ## Debt structure (Claude)
 
@@ -135,7 +128,7 @@ Setup: add `ANTHROPIC_API_KEY=...` to `.env`. Without it (or on any API/network 
 
 The maturity ladder feeds the KMV Monte Carlo model below; Merton and Black–Cox still use the constant default point.
 
-Existing database: add the table in place with the `create table debt_structure (...)` block from `db/schema.sql`, or recreate it (`docker compose down -v`).
+An older database gets this table created automatically the next time the app starts.
 
 ## KMV Monte Carlo
 

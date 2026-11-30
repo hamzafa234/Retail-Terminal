@@ -1,10 +1,12 @@
 -- financial database schema for postgresql
--- database: fin_data
-SELECT 'CREATE DATABASE fin_data'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'fin_data')\gexec
-\c fin_data
+--
+-- The app runs this whole file every time it starts (merton_dd/db/schema.py),
+-- so every statement must be safe to repeat: "if not exists" everywhere.
+-- To change the schema, add to this file, never edit what an existing
+-- database already has: a new column goes in its create table AND in an
+-- "alter table ... add column if not exists" below it, so old databases get it too.
 
-create table income_statement (
+create table if not exists income_statement (
     id serial primary key,
     statement_date date not null,
     revenue bigint,
@@ -28,7 +30,7 @@ create table income_statement (
 );
 
 -- cash flow statement table
-create table cashflow_statement (
+create table if not exists cashflow_statement (
     id serial primary key,
     statement_date date not null,
     net_income bigint,
@@ -58,7 +60,7 @@ create table cashflow_statement (
 );
 
 -- balance sheet table
-create table balance_sheet (
+create table if not exists balance_sheet (
     id serial primary key,
     statement_date date not null,
     cash_and_equivalents bigint,
@@ -94,14 +96,14 @@ create table balance_sheet (
 );
 
 -- create indexes for better query performance on dates
-create index idx_income_statement_date on income_statement(statement_date);
-create index idx_cashflow_statement_date on cashflow_statement(statement_date);
-create index idx_balance_sheet_date on balance_sheet(statement_date);
+create index if not exists idx_income_statement_date on income_statement(statement_date);
+create index if not exists idx_cashflow_statement_date on cashflow_statement(statement_date);
+create index if not exists idx_balance_sheet_date on balance_sheet(statement_date);
 
 -- model inputs and outputs: one row per valuation date
 -- filing_date = the SEC filing whose figures the row uses (its own, or for the
 -- latest-close row, the most recent one). Must exist in all three statements.
-create table calc (
+create table if not exists calc (
     statement_date date primary key,
     filing_date date not null,
     market_cap bigint,
@@ -129,13 +131,27 @@ create table calc (
     foreign key (filing_date) references cashflow_statement(statement_date)
 );
 
-create index idx_calc_filing_date on calc(filing_date);
+create index if not exists idx_calc_filing_date on calc(filing_date);
+
+-- upgrades for databases made by older versions (no-ops on a new one)
+alter table calc
+    add column if not exists bc_market_val_assets BIGINT,
+    add column if not exists bc_asset_vol NUMERIC(10, 9),
+    add column if not exists bc_distance_to_default decimal(10, 4),
+    add column if not exists bc_default_prob decimal(10, 4),
+    add column if not exists mc_default_prob_1y decimal(10, 4),
+    add column if not exists mc_default_prob_2y decimal(10, 4),
+    add column if not exists mc_default_prob_3y decimal(10, 4),
+    add column if not exists mc_default_prob_4y decimal(10, 4),
+    add column if not exists mc_default_prob_5y decimal(10, 4),
+    add column if not exists mc_distance_to_default decimal(10, 4),
+    add column if not exists mc_barrier text;
 
 -- debt structure as of the latest 10-K, researched by Claude on the web (one row per 10-K)
 -- period_end = the 10-K's balance-sheet date; lines up with statement_date.
 -- All amounts in USD; NULL = not disclosed. Feeds the KMV Monte Carlo step-up
 -- barrier: each calc row uses the latest 10-K with period_end <= its filing_date.
-create table debt_structure (
+create table if not exists debt_structure (
     period_end date primary key,
     accession_number text not null,
     filing_date date,

@@ -323,7 +323,7 @@ erDiagram
     balance_sheet      ||--o{ calc : "statement_date = filing_date"
     cashflow_statement ||--o{ calc : "statement_date = filing_date"
     debt_structure |o..o| balance_sheet : "period_end = statement_date (no FK)"
-    debt_structure |o..o{ calc : "period_end = filing_date (ladder for MC)"
+    debt_structure |o..o{ calc : "latest period_end <= filing_date (ladder for MC)"
 
     calc {
         date statement_date PK "valuation date"

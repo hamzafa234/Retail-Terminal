@@ -37,10 +37,11 @@ class DebtStructure:
 
     def maturity_schedule(self) -> List[Tuple[float, Optional[int]]]:
         """
-        (years after period_end, principal due) for each bucket, for a future
-        time-varying default barrier. Year k's principal is placed at t = k
-        (end of that fiscal year); "thereafter" has no date, so it is returned
-        as t = inf and the Monte Carlo model must decide how to spread it.
+        (years after period_end, principal due) for each bucket. Year k's
+        principal is placed at t = k (end of that fiscal year); "thereafter" has
+        no date, so it is returned as t = inf. The Monte Carlo barrier does not
+        call this: it reads principal_year_2..5 straight from SQL
+        (calc.load_monte_carlo_inputs) and leaves "thereafter" long-term.
         """
         amounts = [getattr(self, c) for c in MATURITY_COLUMNS]
         return list(zip([1.0, 2.0, 3.0, 4.0, 5.0, float("inf")], amounts))

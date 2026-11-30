@@ -133,8 +133,8 @@ create index idx_calc_filing_date on calc(filing_date);
 
 -- debt structure from the latest 10-K, extracted by Claude (one row per 10-K)
 -- period_end = the 10-K's balance-sheet date; lines up with statement_date.
--- All amounts in USD; NULL = not disclosed. Not yet used by the model: stored
--- for a future Monte Carlo default barrier.
+-- All amounts in USD; NULL = not disclosed. Feeds the KMV Monte Carlo step-up
+-- barrier: each calc row uses the latest 10-K with period_end <= its filing_date.
 create table debt_structure (
     period_end date primary key,
     accession_number text not null,

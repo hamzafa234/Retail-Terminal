@@ -54,7 +54,7 @@ def install_fake_debt_extraction(monkeypatch, extract=None):
     """Replace the SEC lookups and the Claude call made by pipeline.load_debt_structure."""
     monkeypatch.setattr(pipeline, "lookup_cik", lambda t: "0000000001")
     monkeypatch.setattr(pipeline, "find_latest_10k", lambda cik: TenK(
-        accession_number="0000000001-26-000001", period_end=Q4, filing_date=date(2025, 11, 1),
+        accession_number="0000000001-26-000001", period_end=Q1, filing_date=date(2026, 8, 1),
         url="https://example.invalid/10k.htm"))
     monkeypatch.setattr(pipeline, "fetch_10k_text", lambda tenk: "10-K text")
     monkeypatch.setattr(pipeline, "extract_debt_structure",
@@ -180,7 +180,7 @@ def test_debt_structure_is_stored_and_survives_the_run(run_result):
     """Written right after the clear, so the rest of the run must not wipe it."""
     row = load_latest_debt_structure()
     assert row is not None
-    assert row.period_end == Q4 and row.accession_number == "0000000001-26-000001"
+    assert row.period_end == Q1 and row.accession_number == "0000000001-26-000001"
     assert row.principal_year_1 == FAKE_DEBT.principal_year_1
     assert row.principal_thereafter == FAKE_DEBT.principal_thereafter
     assert row.undrawn_committed_lines is None      # "not disclosed" stays NULL, not 0
@@ -217,11 +217,25 @@ def test_monte_carlo_runs_for_every_row(run_result):
         assert list(r.mc_term) == sorted(r.mc_term)      # cumulative PD never falls
 
 
-def test_monte_carlo_uses_the_ladder_only_where_the_10k_matches(run_result):
-    """The fake 10-K is Q4's, so Q4 gets the ladder; other rows fall back to flat."""
+def test_monte_carlo_uses_the_latest_10k_on_or_before_each_filing(run_result):
+    """The fake 10-K is Q1's: Q1 and the later latest-close row use its ladder; Q4 is older, so flat."""
     results, _, _ = run_result
     barrier = {r.date: r.mc_barrier for r in results}
-    assert barrier == {Q4: "ladder", Q1: "flat", LATEST: "flat"}
+    assert barrier == {LATEST: "ladder", Q1: "ladder", Q4: "flat"}
+
+
+def test_ladder_raises_long_horizon_pd_for_the_latest_close(run_result, monkeypatch):
+    """Same row with the ladder removed: years 2-5 must not be riskier without the steps."""
+    results, _, _ = run_result
+    with_ladder = next(r for r in results if r.date == LATEST)
+    conn = connect()
+    conn.cursor().execute("DELETE FROM debt_structure")
+    conn.commit()
+    conn.close()
+    pipeline.solve_and_store_monte_carlo()
+    flat = next(r for r in pipeline.calc_db.load_results() if r.date == LATEST)
+    assert flat.mc_barrier == "flat"
+    assert all(w >= f for w, f in zip(with_ladder.mc_term[1:], flat.mc_term[1:]))
 
 
 def test_flat_monte_carlo_matches_black_cox(run_result):

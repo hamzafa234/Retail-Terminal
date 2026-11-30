@@ -115,8 +115,10 @@ def load_monte_carlo_inputs() -> List[Tuple]:
     (statement_date, filing_date, V_A, sigma_A, r, default_point, debt_period_end,
      principal_year_2, principal_year_3, principal_year_4, principal_year_5).
 
-    Uses Black-Cox's solved asset value and volatility. The debt ladder joins on
-    the row's filing; the debt columns are NULL where there is no 10-K ladder.
+    Uses Black-Cox's solved asset value and volatility. Each row gets the most
+    recent 10-K ladder on or before its own filing (a later 10-Q's rows, including
+    the latest close, use the last 10-K); the debt columns are NULL where there
+    is no such 10-K.
     """
     rows: List = []
     with transaction() as cur:
@@ -125,7 +127,12 @@ def load_monte_carlo_inputs() -> List[Tuple]:
                    c.riskfreerate, c.default_point, ds.period_end,
                    ds.principal_year_2, ds.principal_year_3, ds.principal_year_4, ds.principal_year_5
             FROM calc c
-            LEFT JOIN debt_structure ds ON ds.period_end = c.filing_date
+            LEFT JOIN LATERAL (
+                SELECT * FROM debt_structure d
+                WHERE d.period_end <= c.filing_date
+                ORDER BY d.period_end DESC
+                LIMIT 1
+            ) ds ON TRUE
             WHERE c.bc_market_val_assets IS NOT NULL
               AND c.bc_asset_vol IS NOT NULL
               AND c.riskfreerate IS NOT NULL

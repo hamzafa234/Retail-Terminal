@@ -152,7 +152,8 @@ def solve_and_store_monte_carlo() -> None:
         times, levels = monte_carlo.step_up_barrier(
             float(default_point),
             {k: float(v) for k, v in principal.items() if v is not None} if has_ladder else None,
-            years_since_filing=(d - filing).days / 365.25,
+            years_since_10k=(d - debt_period).days / 365.25 if has_ladder else 0.0,
+            balance_sheet_years_after_10k=(filing - debt_period).days / 365.25 if has_ladder else 0.0,
         )
         pds = monte_carlo.default_probabilities(float(V), float(sigma), float(r), times, levels)
         for h in monte_carlo.HORIZON_YEARS:

@@ -33,20 +33,30 @@ SEED = 20261129   # fixed: reproducible results, and every date uses the same ra
 
 def step_up_barrier(default_point: float,
                     principal_by_year: Optional[Dict[int, Optional[float]]] = None,
-                    years_since_filing: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+                    years_since_10k: float = 0.0,
+                    balance_sheet_years_after_10k: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
     """
     (times, levels) of a right-continuous step barrier: levels[i] applies from
-    times[i] until times[i + 1]. With no ladder (None, or nothing for years 2-5)
-    it is flat at default_point. Missing years count as zero.
+    times[i] until times[i + 1], with t = 0 at the valuation date. With no ladder
+    (None, or nothing for years 2-5) it is flat at default_point. Missing years
+    count as zero.
 
-    years_since_filing shifts the steps earlier when the valuation date is after
-    the 10-K's balance-sheet date (the ladder is measured from that date).
+    The ladder is measured from the 10-K's balance-sheet date; tranche k becomes
+    current k - 1 years after it. For a valuation date after the 10-K (e.g. the
+    latest close, valued on a later 10-Q's figures):
+      years_since_10k               : valuation date - 10-K date, in years
+      balance_sheet_years_after_10k : the row's own balance sheet - 10-K date
+
+    A tranche that became current on or before the row's balance sheet is already
+    in its current liabilities (so in default_point) and is skipped. One that
+    became current after the balance sheet but before the valuation date raises
+    the starting level. Later ones step up in the future.
     """
     times, levels = [0.0], [float(default_point)]
     for k in (2, 3, 4, 5):
         amount = (principal_by_year or {}).get(k) or 0.0
-        if amount > 0:
-            times.append(max(0.0, k - 1 - years_since_filing))
+        if amount > 0 and (k - 1) > balance_sheet_years_after_10k:
+            times.append(max(0.0, k - 1 - years_since_10k))
             levels.append(levels[-1] + 0.5 * float(amount))
     times, levels = np.array(times), np.array(levels)
     # A step already reached at t = 0 just raises the starting level.

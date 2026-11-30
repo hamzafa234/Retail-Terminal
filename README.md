@@ -139,11 +139,13 @@ A third model next to Merton and Black–Cox. It takes Black–Cox's solved asse
 H(t) = CL + 0.5 × LTD + 0.5 × (principal of every tranche that has become current by t)
 ```
 
-Tranche *k* (due in fiscal year *k*, from `debt_structure`) becomes current at *t = k − 1*, and the step applies from then on (it counts toward the following year). Year 1 is already in current liabilities, so it never steps the barrier; "thereafter" stays long-term. The steps move earlier by the time between the 10-K's balance-sheet date and the valuation date.
+Tranche *k* (due in fiscal year *k*, from `debt_structure`) becomes current *k − 1* years after the 10-K's balance-sheet date, and the step applies from then on (it counts toward the following year). Year 1 is already in current liabilities, so it never steps the barrier; "thereafter" stays long-term.
+
+Each row uses the most recent 10-K ladder on or before its own filing, so later 10-Q dates and the latest close use it too, with the steps timed from the valuation date. A tranche that became current on or before the row's balance sheet is already in that balance sheet's current liabilities, so it is not added again; one that became current after the balance sheet but before the valuation date raises the starting level.
 
 - A Brownian bridge gives the exact probability of touching the barrier between weekly grid points, so nothing is missed between checks. With a flat barrier the simulation reproduces the Black–Cox closed form (tested).
 - Output: cumulative PD for years 1–5 (`mc_default_prob_1y` … `_5y`), the 1-year equivalent DD (`mc_distance_to_default`, n/a when no path comes near the barrier), and `mc_barrier`: `ladder` where the row's filing has a 10-K ladder, `flat` otherwise (the constant default point; then it matches Black–Cox up to simulation error).
-- Only the latest 10-K is extracted, so the ladder applies to that filing's date and the latest close; earlier dates are `flat`. Without an API key every row is `flat`.
+- Only the latest 10-K is extracted, so the ladder applies from that 10-K's date onward (its own row, later 10-Qs, the latest close); earlier dates are `flat`. Without an API key every row is `flat`.
 - Results are reproducible: a fixed seed, and every date uses the same random draws.
 
 The terminal shows all three 1-year PDs on the chart, a comparison table, and the Monte Carlo 1–5 year term structure for the latest date.

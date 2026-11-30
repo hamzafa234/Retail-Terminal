@@ -27,13 +27,13 @@ def test_step_up_barrier_levels_and_times():
 
 
 def test_steps_move_earlier_after_the_filing_date():
-    times, levels = step_up_barrier(100.0, {2: 20.0, 3: 20.0}, years_since_filing=0.25)
+    times, levels = step_up_barrier(100.0, {2: 20.0, 3: 20.0}, years_since_10k=0.25)
     assert list(times) == [0.0, 0.75, 1.75]
     assert list(levels) == [100.0, 110.0, 120.0]
 
 
 def test_step_already_reached_raises_the_starting_level():
-    times, levels = step_up_barrier(100.0, {2: 20.0}, years_since_filing=1.0)
+    times, levels = step_up_barrier(100.0, {2: 20.0}, years_since_10k=1.0)
     assert list(times) == [0.0] and list(levels) == [110.0]
 
 
@@ -59,3 +59,18 @@ def test_at_or_below_the_barrier_is_default():
 def test_results_are_reproducible():
     args = (146.4, 0.302, 0.04, *step_up_barrier(100.0, {2: 20}))
     assert default_probabilities(*args) == default_probabilities(*args)
+
+
+def test_tranche_already_in_a_later_balance_sheet_is_not_counted_twice():
+    """Valued on a 10-Q 1.1 years after the 10-K: tranche 2 (current at 1.0) is in its CL already."""
+    times, levels = step_up_barrier(100.0, {2: 20.0, 3: 20.0},
+                                    years_since_10k=1.25, balance_sheet_years_after_10k=1.1)
+    assert list(times) == [0.0, 0.75] and list(levels) == [100.0, 110.0]
+
+
+def test_tranche_current_after_the_balance_sheet_raises_the_start():
+    """Balance sheet 0.9 years after the 10-K, valued at 1.25: tranche 2 turned current in between."""
+    times, levels = step_up_barrier(100.0, {2: 20.0, 3: 20.0},
+                                    years_since_10k=1.25, balance_sheet_years_after_10k=0.9)
+    assert list(times) == [0.0, 0.75] and list(levels) == [110.0, 120.0]
+

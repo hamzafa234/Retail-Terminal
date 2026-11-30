@@ -123,3 +123,25 @@ create table calc (
 );
 
 create index idx_calc_filing_date on calc(filing_date);
+
+-- debt structure from the latest 10-K, extracted by Claude (one row per 10-K)
+-- period_end = the 10-K's balance-sheet date; lines up with statement_date.
+-- All amounts in USD; NULL = not disclosed. Not yet used by the model: stored
+-- for a future Monte Carlo default barrier.
+create table debt_structure (
+    period_end date primary key,
+    accession_number text not null,
+    filing_date date,
+    principal_year_1 bigint,
+    principal_year_2 bigint,
+    principal_year_3 bigint,
+    principal_year_4 bigint,
+    principal_year_5 bigint,
+    principal_thereafter bigint,
+    commercial_paper bigint,
+    revolver_drawn bigint,
+    undrawn_committed_lines bigint,
+    notes text,
+    model text not null,
+    extracted_at timestamptz not null default now()
+);

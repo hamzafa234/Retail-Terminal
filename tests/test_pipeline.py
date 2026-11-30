@@ -12,6 +12,8 @@ from datetime import date
 import pytest
 
 from merton_dd import pipeline
+from merton_dd.data.debt_structure import ExtractedDebtStructure, TenK
+from merton_dd.db.debt import load_latest_debt_structure
 from merton_dd.data.sec_tags import TAG_MAP
 from merton_dd.db.connection import connect
 
@@ -40,6 +42,25 @@ def fake_financials(ticker, kind, years=5):
     return rows
 
 
+FAKE_DEBT = ExtractedDebtStructure(
+    principal_year_1=9_991_000_000, principal_year_2=9_300_000_000, principal_year_3=5_175_000_000,
+    principal_year_4=4_956_000_000, principal_year_5=3_700_000_000, principal_thereafter=60_000_000_000,
+    commercial_paper=2_000_000_000, revolver_drawn=0, undrawn_committed_lines=None,
+    notes="Fake figures for tests.",
+)
+
+
+def install_fake_debt_extraction(monkeypatch, extract=None):
+    """Replace the SEC lookups and the Claude call made by pipeline.load_debt_structure."""
+    monkeypatch.setattr(pipeline, "lookup_cik", lambda t: "0000000001")
+    monkeypatch.setattr(pipeline, "find_latest_10k", lambda cik: TenK(
+        accession_number="0000000001-26-000001", period_end=Q4, filing_date=date(2025, 11, 1),
+        url="https://example.invalid/10k.htm"))
+    monkeypatch.setattr(pipeline, "fetch_10k_text", lambda tenk: "10-K text")
+    monkeypatch.setattr(pipeline, "extract_debt_structure",
+                        extract or (lambda text, ticker: (FAKE_DEBT, "claude-opus-5-5")))
+
+
 @pytest.fixture
 def run_result(test_db, monkeypatch):
     monkeypatch.setattr(pipeline, "get_company_financials", fake_financials)
@@ -47,6 +68,7 @@ def run_result(test_db, monkeypatch):
     monkeypatch.setattr(pipeline, "equity_volatilities", lambda t, ds: [VOL[d] for d in ds])
     monkeypatch.setattr(pipeline, "get_closing_prices", lambda t, ds: [PRICE[d] for d in ds])
     monkeypatch.setattr(pipeline, "get_treasury_yields", lambda ds: [0.04] * len(ds))
+    install_fake_debt_extraction(monkeypatch)
 
     results = pipeline.run("TEST", 5)
 
@@ -152,3 +174,37 @@ def test_merton_dd_matches_python_formula(run_result):
         expected = (math.log(V / D) + (r - 0.5 * s ** 2)) / s
         assert float(dd) == pytest.approx(expected, abs=1e-3)
     conn.close()
+
+
+def test_debt_structure_is_stored_and_survives_the_run(run_result):
+    """Written right after the clear, so the rest of the run must not wipe it."""
+    row = load_latest_debt_structure()
+    assert row is not None
+    assert row.period_end == Q4 and row.accession_number == "0000000001-26-000001"
+    assert row.principal_year_1 == FAKE_DEBT.principal_year_1
+    assert row.principal_thereafter == FAKE_DEBT.principal_thereafter
+    assert row.undrawn_committed_lines is None      # "not disclosed" stays NULL, not 0
+    assert row.short_term_borrowings == 2_000_000_000
+    assert row.model == "claude-opus-5-5"
+
+
+def test_debt_structure_failure_does_not_stop_the_run(test_db, monkeypatch):
+    def broken(text, ticker):
+        raise RuntimeError("no API key")
+    monkeypatch.setattr(pipeline, "get_company_financials", fake_financials)
+    monkeypatch.setattr(pipeline, "get_last_nyse_close_date", lambda: LATEST)
+    monkeypatch.setattr(pipeline, "equity_volatilities", lambda t, ds: [VOL[d] for d in ds])
+    monkeypatch.setattr(pipeline, "get_closing_prices", lambda t, ds: [PRICE[d] for d in ds])
+    monkeypatch.setattr(pipeline, "get_treasury_yields", lambda ds: [0.04] * len(ds))
+    install_fake_debt_extraction(monkeypatch, extract=broken)
+
+    results = pipeline.run("TEST", 5)
+    assert [r[0] for r in results] == [LATEST, Q1, Q4]
+    assert load_latest_debt_structure() is None
+
+
+def test_clearing_the_database_removes_old_debt_structure(run_result):
+    from merton_dd.db.statements import clear_database
+    clear_database()
+    assert load_latest_debt_structure() is None
+

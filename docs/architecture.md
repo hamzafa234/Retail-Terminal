@@ -24,6 +24,7 @@ flowchart LR
 
         subgraph data["data/"]
             sec["sec.py + sec_tags.py"]
+            debt["debt_structure.py<br/>10-K → Claude"]
             market["market.py"]
             cal["trading_calendar.py"]
         end
@@ -36,6 +37,7 @@ flowchart LR
         subgraph db["db/"]
             statements["statements.py"]
             calc["calc.py"]
+            debtdb["debt.py"]
             conn["connection.py"]
         end
 
@@ -44,16 +46,19 @@ flowchart LR
 
     edgar[("SEC EDGAR<br/>XBRL companyfacts")]
     yahoo[("Yahoo Finance<br/>prices + ^TNX")]
+    claude[("Anthropic API<br/>Claude")]
     nyse[("NYSE calendar<br/>pandas_market_calendars")]
     pg[("PostgreSQL 17")]
 
     user --> cli --> pipeline
     cli --> plotting --> user
-    pipeline --> sec & market & cal
+    pipeline --> sec & market & cal & debt
     pipeline --> merton & vol
-    pipeline --> statements & calc
-    statements & calc --> conn --> pg
+    pipeline --> statements & calc & debtdb
+    statements & calc & debtdb --> conn --> pg
     sec -- requests --> edgar
+    debt -- "latest 10-K" --> edgar
+    debt -- "anthropic SDK<br/>1 call per run" --> claude
     market -- yfinance --> yahoo
     cal --> nyse
     sec & conn --> config
@@ -97,6 +102,21 @@ classDiagram
         +get_company_financials(ticker, statement_type, years) list~dict~
         -_values_from_fallbacks(facts, tags)
         -_fill_by_keyword_scan(periods, facts, field, ...)
+    }
+
+    class debt_structure {
+        +DEBT_MODEL
+        +find_latest_10k(cik) TenK
+        +fetch_10k_text(tenk) str
+        +extract_debt_structure(text, ticker) tuple
+        +ExtractedDebtStructure
+    }
+
+    class debt {
+        +DebtStructure
+        +maturity_schedule() list~tuple~
+        +insert_debt_structure(row)
+        +load_latest_debt_structure() DebtStructure
     }
 
     class sec_tags {
@@ -163,6 +183,9 @@ classDiagram
     cli --> pipeline
     cli --> plotting
     pipeline --> sec
+    pipeline --> debt_structure
+    pipeline --> debt
+    debt --> connection
     pipeline --> market
     pipeline --> trading_calendar
     pipeline --> merton
@@ -194,14 +217,19 @@ sequenceDiagram
     participant M as models
     participant DB as PostgreSQL
     participant EXT as SEC / Yahoo
+    participant AI as Claude API
 
     U->>CLI: ticker, years
     CLI->>P: run(ticker, years)
 
     rect rgb(235, 242, 255)
-    note over P,DB: 1. load_statements
+    note over P,DB: 1. clear, then the one LLM call
     P->>ST: clear_database()
-    ST->>DB: TRUNCATE all 4 tables
+    ST->>DB: TRUNCATE all 5 tables
+    P->>EXT: latest 10-K (EDGAR submissions + document)
+    P->>AI: extract debt structure (structured output)
+    AI-->>P: maturities y1-y5 + thereafter, CP, revolver, undrawn lines
+    P->>DB: INSERT debt_structure (skipped on any error)
     loop income, cashflow, balance
         P->>SEC: get_company_financials(ticker, type, years)
         SEC->>EXT: company_tickers.json → CIK
@@ -282,6 +310,7 @@ erDiagram
     income_statement   ||--o{ calc : "statement_date = filing_date"
     balance_sheet      ||--o{ calc : "statement_date = filing_date"
     cashflow_statement ||--o{ calc : "statement_date = filing_date"
+    debt_structure |o..o| balance_sheet : "period_end = statement_date (no FK)"
 
     calc {
         date statement_date PK "valuation date"
@@ -317,6 +346,17 @@ erDiagram
         bigint long_term_debt "used for D"
         bigint total_assets
         string etc "30 fields total"
+    }
+
+    debt_structure {
+        date period_end PK "10-K balance-sheet date"
+        text accession_number
+        bigint principal_year_1 "to principal_year_5"
+        bigint principal_thereafter
+        bigint commercial_paper
+        bigint revolver_drawn
+        bigint undrawn_committed_lines
+        text model "model that answered"
     }
 
     cashflow_statement {

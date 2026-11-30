@@ -22,6 +22,7 @@ pytest
 | `tests/test_volatility.py` | annualized volatility on prices with known answers |
 | `tests/test_sec.py` | SEC parsing: tag fallbacks, 10-K/10-Q filtering, year cutoff, gap filling (fake data, no network) |
 | `tests/test_market.py` | next-trading-day prices and back-filled yields (fake yfinance, no network) |
+| `tests/test_debt_structure.py` | 10-K lookup and text extraction, the Claude request and its failure modes (fake EDGAR and client, no network, no cost) |
 | `tests/test_pipeline.py` | a full run against Postgres; every value lands on the right date even with id gaps and deleted rows |
 
 The pipeline tests need Postgres running and use a separate database, `fin_data_test` (created automatically; override with `TEST_DB_NAME`). They never touch `fin_data`, and they skip if Postgres isn't reachable. Everything else runs anywhere in a couple of seconds.
@@ -42,12 +43,14 @@ merton_dd/
 ├── data/
 │   ├── sec.py             EDGAR fetch + parsing into per-period rows
 │   ├── sec_tags.py        XBRL tag fallbacks (edit this to add tags)
+│   ├── debt_structure.py  latest 10-K → Claude → debt maturities + short-term funding
 │   ├── market.py          prices, Treasury yields (yfinance)
 │   └── trading_calendar.py NYSE trading-day helpers
 ├── db/
 │   ├── connection.py      one connect() + a transaction() context manager
 │   ├── statements.py      statement tables: clear, insert, date alignment
-│   └── calc.py            calc table: write a column, default point, market cap, DD
+│   ├── calc.py            calc table: write a column, default point, market cap, DD
+│   └── debt.py            debt_structure table + DebtStructure (maturity schedule)
 └── models/
     ├── merton.py          Merton + Black–Cox: solvers, default probabilities
     └── volatility.py      annualized equity volatility
@@ -109,4 +112,20 @@ ALTER TABLE calc
   ADD COLUMN IF NOT EXISTS bc_distance_to_default decimal(10, 4),
   ADD COLUMN IF NOT EXISTS bc_default_prob decimal(10, 4);
 ```
+
+## Debt structure (Claude)
+
+Right after the database is cleared, each run makes **one** Claude API call: it sends the company's latest 10-K (fetched from EDGAR) to `claude-opus-5-5` with a structured-output schema and stores the answer in `debt_structure`:
+
+- principal due in each of years 1-5 after the balance-sheet date, plus "thereafter"
+- short-term borrowings: commercial paper and drawn revolver balances
+- undrawn committed credit lines
+
+Amounts are whole USD; `NULL` means the filing doesn't disclose it. A 10-K is ~50-150k tokens, so a run costs roughly $0.25-0.75. Declined requests retry on another model (`fallbacks: "default"`); the `model` column records which model answered. Override the model with `DEBT_MODEL` in `.env`.
+
+Setup: add `ANTHROPIC_API_KEY=...` to `.env`. Without it (or on any API/network error) the step prints why it was skipped and the run continues.
+
+**Not used by the model yet.** The default point is still the constant KMV barrier `H = current liabilities + 0.5 × long-term debt`. `DebtStructure.maturity_schedule()` returns `(years, principal)` pairs ready for a future Monte Carlo barrier.
+
+Existing database: add the table in place with the `create table debt_structure (...)` block from `db/schema.sql`, or recreate it (`docker compose down -v`).
 

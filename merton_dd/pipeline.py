@@ -5,14 +5,21 @@ never by list position, so rows that are skipped or deleted can't shift data
 onto the wrong date.
 """
 from datetime import date
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 
 from merton_dd.data.market import closes_on, get_closing_prices, get_price_history, get_treasury_yields
-from merton_dd.data.sec import get_company_financials
+from merton_dd.data.debt_structure import (
+    DEBT_MODEL,
+    extract_debt_structure,
+    fetch_10k_text,
+    find_latest_10k,
+)
+from merton_dd.data.sec import get_company_financials, lookup_cik
 from merton_dd.data.trading_calendar import get_last_n_trading_days, get_last_nyse_close_date
 from merton_dd.db import calc as calc_db
+from merton_dd.db import debt as debt_db
 from merton_dd.db import statements as statements_db
 from merton_dd.models.merton import (
     black_cox_default_probability,
@@ -26,8 +33,36 @@ from merton_dd.models.volatility import annualized_volatility
 HORIZON_YEARS = 1
 
 
+def load_debt_structure(ticker: str) -> Optional[debt_db.DebtStructure]:
+    """
+    The run's one Claude call: extract the latest 10-K's debt structure into
+    debt_structure. Not used by the model yet (the barrier is still constant), so
+    any failure (no API key, network, refusal) is reported and the run carries on.
+    """
+    try:
+        cik = lookup_cik(ticker)
+        tenk = find_latest_10k(cik) if cik else None
+        if tenk is None:
+            print(f"Debt structure skipped: no 10-K found for {ticker}.")
+            return None
+        print(f"Extracting debt structure from the {tenk.period_end} 10-K with {DEBT_MODEL}...")
+        extracted, model = extract_debt_structure(fetch_10k_text(tenk), ticker)
+    except Exception as e:   # anything from requests, the Anthropic SDK or the checks above
+        print(f"Debt structure skipped ({type(e).__name__}): {e}")
+        return None
+
+    row = debt_db.DebtStructure(
+        period_end=tenk.period_end,
+        accession_number=tenk.accession_number,
+        filing_date=tenk.filing_date,
+        model=model,
+        **extracted.model_dump(),
+    )
+    debt_db.insert_debt_structure(row)
+    return row
+
+
 def load_statements(ticker: str, years: int) -> None:
-    statements_db.clear_database()
     for statement_type in ("income", "cashflow", "balance"):
         rows = get_company_financials(ticker, statement_type, years=years)
         statements_db.insert_statements(rows, statement_type)
@@ -107,6 +142,8 @@ def run(ticker: str, years: int) -> List[Tuple]:
     Runs both models. Returns (date, merton_dd, merton_pd, black_cox_dd, black_cox_pd)
     rows, newest first; a value is None where that model had no result.
     """
+    statements_db.clear_database()
+    load_debt_structure(ticker)   # the one LLM call, before anything else
     load_statements(ticker, years)
 
     dates = statements_db.build_calc_rows(get_last_nyse_close_date())

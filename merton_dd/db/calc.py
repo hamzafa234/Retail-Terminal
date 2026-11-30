@@ -32,7 +32,13 @@ def write_column(column: str, values_by_date: Iterable[Tuple[date, object]]) -> 
 
 
 def compute_default_points() -> None:
-    """default_point = current liabilities + 0.5 * long-term debt, from the row's filing."""
+    """
+    default_point = current liabilities + 0.5 * long-term debt, from the row's filing.
+
+    This is the constant KMV barrier H. The debt_structure table (maturity ladder,
+    commercial paper, revolver, undrawn lines) is stored for a future Monte Carlo
+    barrier and is not used here yet.
+    """
     with transaction() as cur:
         cur.execute("""
             UPDATE calc c

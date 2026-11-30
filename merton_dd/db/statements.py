@@ -12,7 +12,7 @@ STATEMENT_TABLES = {
     "balance": "balance_sheet",
 }
 
-ALL_TABLES = ["calc", "income_statement", "cashflow_statement", "balance_sheet"]
+ALL_TABLES = ["calc", "income_statement", "cashflow_statement", "balance_sheet", "debt_structure"]
 
 _COMMON_DATES_CTE = """
     WITH common_dates AS (

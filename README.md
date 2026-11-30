@@ -19,6 +19,7 @@ pytest
 | File | What it checks |
 |---|---|
 | `tests/test_merton.py` | the solver recovers known asset values/volatilities; default probabilities |
+| `tests/test_monte_carlo.py` | Monte Carlo reproduces the Black–Cox closed form on a flat barrier; step-up barrier construction; term structure is cumulative |
 | `tests/test_volatility.py` | annualized volatility on prices with known answers |
 | `tests/test_sec.py` | SEC parsing: tag fallbacks, 10-K/10-Q filtering, year cutoff, gap filling (fake data, no network) |
 | `tests/test_market.py` | next-trading-day prices and back-filled yields (fake yfinance, no network) |
@@ -53,6 +54,7 @@ merton_dd/
 │   └── debt.py            debt_structure table + DebtStructure (maturity schedule)
 └── models/
     ├── merton.py          Merton + Black–Cox: solvers, default probabilities
+    ├── monte_carlo.py     KMV Monte Carlo: step-up barrier from the debt ladder
     └── volatility.py      annualized equity volatility
 ```
 
@@ -125,7 +127,34 @@ Amounts are whole USD; `NULL` means the filing doesn't disclose it. A 10-K is ~5
 
 Setup: add `ANTHROPIC_API_KEY=...` to `.env`. Without it (or on any API/network error) the step prints why it was skipped and the run continues.
 
-**Not used by the model yet.** The default point is still the constant KMV barrier `H = current liabilities + 0.5 × long-term debt`. `DebtStructure.maturity_schedule()` returns `(years, principal)` pairs ready for a future Monte Carlo barrier.
+The maturity ladder feeds the KMV Monte Carlo model below; Merton and Black–Cox still use the constant default point.
 
 Existing database: add the table in place with the `create table debt_structure (...)` block from `db/schema.sql`, or recreate it (`docker compose down -v`).
+
+## KMV Monte Carlo
+
+A third model next to Merton and Black–Cox. It takes Black–Cox's solved asset value and volatility, and simulates 20,000 risk-neutral asset paths on a weekly grid for 5 years against a default barrier that **steps up as debt comes due**:
+
+```
+H(t) = CL + 0.5 × LTD + 0.5 × (principal of every tranche that has become current by t)
+```
+
+Tranche *k* (due in fiscal year *k*, from `debt_structure`) becomes current at *t = k − 1*, and the step applies from then on (it counts toward the following year). Year 1 is already in current liabilities, so it never steps the barrier; "thereafter" stays long-term. The steps move earlier by the time between the 10-K's balance-sheet date and the valuation date.
+
+- A Brownian bridge gives the exact probability of touching the barrier between weekly grid points, so nothing is missed between checks. With a flat barrier the simulation reproduces the Black–Cox closed form (tested).
+- Output: cumulative PD for years 1–5 (`mc_default_prob_1y` … `_5y`), the 1-year equivalent DD (`mc_distance_to_default`, n/a when no path comes near the barrier), and `mc_barrier`: `ladder` where the row's filing has a 10-K ladder, `flat` otherwise (the constant default point; then it matches Black–Cox up to simulation error).
+- Only the latest 10-K is extracted, so the ladder applies to that filing's date and the latest close; earlier dates are `flat`. Without an API key every row is `flat`.
+- Results are reproducible: a fixed seed, and every date uses the same random draws.
+
+The terminal shows all three 1-year PDs on the chart, a comparison table, and the Monte Carlo 1–5 year term structure for the latest date.
+
+Existing database: add the columns in place with
+
+```sql
+ALTER TABLE calc
+  ADD COLUMN IF NOT EXISTS mc_default_prob_1y decimal(10, 4), ADD COLUMN IF NOT EXISTS mc_default_prob_2y decimal(10, 4),
+  ADD COLUMN IF NOT EXISTS mc_default_prob_3y decimal(10, 4), ADD COLUMN IF NOT EXISTS mc_default_prob_4y decimal(10, 4),
+  ADD COLUMN IF NOT EXISTS mc_default_prob_5y decimal(10, 4), ADD COLUMN IF NOT EXISTS mc_distance_to_default decimal(10, 4),
+  ADD COLUMN IF NOT EXISTS mc_barrier text;
+```
 

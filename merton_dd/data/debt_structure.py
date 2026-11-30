@@ -3,10 +3,9 @@
 One LLM call per run: the latest 10-K's text goes to Claude, which returns
 the debt maturity ladder and short-term funding as structured output.
 
-Not used by the model yet. The default point is still the constant
+The maturity ladder drives the KMV Monte Carlo barrier (models.monte_carlo).
+Merton and Black-Cox still use the constant default point
 H = current liabilities + 0.5 * long-term debt (db.calc.compute_default_points).
-This data is stored so a Monte Carlo default barrier can use the maturity
-ladder later (see db.debt.DebtStructure.maturity_schedule).
 """
 import html
 import os

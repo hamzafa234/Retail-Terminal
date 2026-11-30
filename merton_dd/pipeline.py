@@ -28,6 +28,7 @@ from merton_dd.models.merton import (
     solve_black_cox,
     solve_merton,
 )
+from merton_dd.models import monte_carlo
 from merton_dd.models.volatility import annualized_volatility
 
 HORIZON_YEARS = 1
@@ -36,8 +37,8 @@ HORIZON_YEARS = 1
 def load_debt_structure(ticker: str) -> Optional[debt_db.DebtStructure]:
     """
     The run's one Claude call: extract the latest 10-K's debt structure into
-    debt_structure. Not used by the model yet (the barrier is still constant), so
-    any failure (no API key, network, refusal) is reported and the run carries on.
+    debt_structure. Any failure (no API key, network, refusal) is reported and
+    the run carries on: the Monte Carlo then uses the flat barrier for every row.
     """
     try:
         cik = lookup_cik(ticker)
@@ -137,10 +138,38 @@ def solve_and_store_black_cox(inputs) -> None:
     calc_db.write_column("bc_default_prob", ((d, round(float(p), 4)) for d, p in _known(dates, pds)))
 
 
-def run(ticker: str, years: int) -> List[Tuple]:
+def solve_and_store_monte_carlo() -> None:
     """
-    Runs both models. Returns (date, merton_dd, merton_pd, black_cox_dd, black_cox_pd)
-    rows, newest first; a value is None where that model had no result.
+    KMV Monte Carlo: Black-Cox's solved asset value and volatility, simulated
+    against a barrier that steps up as the 10-K maturity ladder comes due
+    (models.monte_carlo). Rows without a ladder use the flat KMV barrier.
+    """
+    columns = {h: [] for h in monte_carlo.HORIZON_YEARS}
+    dds, barriers = [], []
+    for (d, filing, V, sigma, r, default_point, debt_period, *ladder) in calc_db.load_monte_carlo_inputs():
+        principal = dict(zip((2, 3, 4, 5), ladder)) if debt_period is not None else None
+        has_ladder = principal is not None and any(v is not None for v in principal.values())
+        times, levels = monte_carlo.step_up_barrier(
+            float(default_point),
+            {k: float(v) for k, v in principal.items() if v is not None} if has_ladder else None,
+            years_since_filing=(d - filing).days / 365.25,
+        )
+        pds = monte_carlo.default_probabilities(float(V), float(sigma), float(r), times, levels)
+        for h in monte_carlo.HORIZON_YEARS:
+            columns[h].append((d, round(pds[h], 4)))
+        dds.append((d, round(float(equivalent_distance_to_default(pds[1])), 4)) if pds[1] > 0 else (d, None))
+        barriers.append((d, "ladder" if has_ladder else "flat"))
+
+    for h, values in columns.items():
+        calc_db.write_column(f"mc_default_prob_{h}y", values)
+    calc_db.write_column("mc_distance_to_default", [(d, v) for d, v in dds if v is not None])
+    calc_db.write_column("mc_barrier", barriers)
+
+
+def run(ticker: str, years: int) -> List[calc_db.Result]:
+    """
+    Runs Merton, Black-Cox and KMV Monte Carlo. Returns one calc_db.Result per
+    date, newest first; a value is None where that model had no result.
     """
     statements_db.clear_database()
     load_debt_structure(ticker)   # the one LLM call, before anything else
@@ -161,5 +190,6 @@ def run(ticker: str, years: int) -> List[Tuple]:
     solve_and_store_merton(inputs)
     store_merton_probabilities()
     solve_and_store_black_cox(inputs)
+    solve_and_store_monte_carlo()
 
     return calc_db.load_results()

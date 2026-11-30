@@ -58,6 +58,10 @@ def _create_schema():
             asset_vol NUMERIC(10, 9), distance_to_default DECIMAL(10, 4), dtd_value DECIMAL(10, 4),
             bc_market_val_assets BIGINT, bc_asset_vol NUMERIC(10, 9),
             bc_distance_to_default DECIMAL(10, 4), bc_default_prob DECIMAL(10, 4),
+            mc_default_prob_1y DECIMAL(10, 4), mc_default_prob_2y DECIMAL(10, 4),
+            mc_default_prob_3y DECIMAL(10, 4), mc_default_prob_4y DECIMAL(10, 4),
+            mc_default_prob_5y DECIMAL(10, 4), mc_distance_to_default DECIMAL(10, 4),
+            mc_barrier TEXT,
             FOREIGN KEY (filing_date) REFERENCES income_statement (statement_date),
             FOREIGN KEY (filing_date) REFERENCES balance_sheet (statement_date),
             FOREIGN KEY (filing_date) REFERENCES cashflow_statement (statement_date)

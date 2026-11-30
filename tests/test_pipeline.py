@@ -141,11 +141,11 @@ def test_every_remaining_row_is_solved(run_result):
 def test_returned_results_match_the_table(run_result):
     results, rows, _ = run_result
     assert [r[0] for r in results] == [LATEST, Q1, Q4]     # newest first
-    for d, m_dd, m_pd, bc_dd, bc_pd in results:
-        assert m_pd == float(rows[d][7])
-        assert bc_pd == float(rows[d][9])
-        assert m_dd == float(rows[d][10])
-        assert bc_dd == float(rows[d][11])
+    for r in results:
+        assert r.merton_pd == float(rows[r.date][7])
+        assert r.black_cox_pd == float(rows[r.date][9])
+        assert r.merton_dd == float(rows[r.date][10])
+        assert r.black_cox_dd == float(rows[r.date][11])
 
 
 def test_black_cox_is_solved_for_every_row(run_result):
@@ -158,9 +158,9 @@ def test_black_cox_is_solved_for_every_row(run_result):
 def test_black_cox_is_never_safer_than_merton(run_result):
     """First passage before T includes default at T, so Black-Cox PD >= Merton PD."""
     results, _, _ = run_result
-    for _, m_dd, m_pd, bc_dd, bc_pd in results:
-        assert bc_pd >= m_pd
-        assert bc_dd <= m_dd + 1e-3
+    for r in results:
+        assert r.black_cox_pd >= r.merton_pd
+        assert r.black_cox_dd <= r.merton_dd + 1e-3
 
 
 def test_merton_dd_matches_python_formula(run_result):
@@ -207,4 +207,27 @@ def test_clearing_the_database_removes_old_debt_structure(run_result):
     from merton_dd.db.statements import clear_database
     clear_database()
     assert load_latest_debt_structure() is None
+
+
+def test_monte_carlo_runs_for_every_row(run_result):
+    results, _, _ = run_result
+    for r in results:
+        assert r.mc_pd is not None and len(r.mc_term) == 5
+        assert all(p is not None for p in r.mc_term)
+        assert list(r.mc_term) == sorted(r.mc_term)      # cumulative PD never falls
+
+
+def test_monte_carlo_uses_the_ladder_only_where_the_10k_matches(run_result):
+    """The fake 10-K is Q4's, so Q4 gets the ladder; other rows fall back to flat."""
+    results, _, _ = run_result
+    barrier = {r.date: r.mc_barrier for r in results}
+    assert barrier == {Q4: "ladder", Q1: "flat", LATEST: "flat"}
+
+
+def test_flat_monte_carlo_matches_black_cox(run_result):
+    """Same assets, same flat barrier, so only simulation error separates them."""
+    results, _, _ = run_result
+    for r in results:
+        if r.mc_barrier == "flat":
+            assert r.mc_pd == pytest.approx(r.black_cox_pd, abs=0.01)
 

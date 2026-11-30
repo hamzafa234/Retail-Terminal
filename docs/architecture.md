@@ -32,6 +32,7 @@ flowchart LR
         subgraph models["models/"]
             merton["merton.py"]
             vol["volatility.py"]
+            mc["monte_carlo.py"]
         end
 
         subgraph db["db/"]
@@ -53,7 +54,7 @@ flowchart LR
     user --> cli --> pipeline
     cli --> plotting --> user
     pipeline --> sec & market & cal & debt
-    pipeline --> merton & vol
+    pipeline --> merton & vol & mc
     pipeline --> statements & calc & debtdb
     statements & calc & debtdb --> conn --> pg
     sec -- requests --> edgar
@@ -148,6 +149,13 @@ classDiagram
         -_solve_black_cox_one(E, sigma_E, D, H, r, T)
     }
 
+    class monte_carlo {
+        +HORIZON_YEARS = 1..5
+        +N_PATHS = 20000
+        +step_up_barrier(default_point, ladder, years_since_filing) tuple
+        +default_probabilities(V0, sigma, r, times, levels) dict
+    }
+
     class volatility {
         +TRADING_DAYS_PER_YEAR = 252
         +annualized_volatility(prices) float
@@ -190,6 +198,7 @@ classDiagram
     pipeline --> trading_calendar
     pipeline --> merton
     pipeline --> volatility
+    pipeline --> monte_carlo
     pipeline --> statements
     pipeline --> calc
     sec --> sec_tags
@@ -286,12 +295,15 @@ sequenceDiagram
     M-->>P: V_A, σA (NaN if not converged)
     P->>M: black_cox_default_probability, equivalent_distance_to_default
     P->>C: write_column("bc_*", ...)
+    P->>C: load_monte_carlo_inputs() (B-C V_A, σA + 10-K ladder)
+    P->>M: step_up_barrier + default_probabilities (20k paths, 5y)
+    P->>C: write_column("mc_*", ...)
     end
 
     P->>C: load_results()
-    C-->>P: [(date, Merton DD, PD, Black-Cox DD, PD)]
+    C-->>P: [Result(date, Merton, Black-Cox, Monte Carlo 1y + 1-5y term)]
     P-->>CLI: results
-    CLI->>U: labelled chart (plotext) + comparison table
+    CLI->>U: labelled chart (3 models) + comparison table + term structure
 ```
 
 ---
@@ -311,6 +323,7 @@ erDiagram
     balance_sheet      ||--o{ calc : "statement_date = filing_date"
     cashflow_statement ||--o{ calc : "statement_date = filing_date"
     debt_structure |o..o| balance_sheet : "period_end = statement_date (no FK)"
+    debt_structure |o..o{ calc : "period_end = filing_date (ladder for MC)"
 
     calc {
         date statement_date PK "valuation date"
@@ -328,6 +341,9 @@ erDiagram
         numeric bc_asset_vol "Black-Cox sigma_A"
         decimal bc_distance_to_default "N(-DD) = Black-Cox PD"
         decimal bc_default_prob "Black-Cox first-passage PD"
+        decimal mc_default_prob_1y "to _5y: Monte Carlo cumulative PD"
+        decimal mc_distance_to_default "N(-DD) = Monte Carlo 1y PD"
+        text mc_barrier "ladder or flat"
     }
 
     income_statement {

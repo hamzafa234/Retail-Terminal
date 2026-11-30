@@ -2,7 +2,7 @@
 from typing import Optional
 
 from merton_dd import pipeline
-from merton_dd.plotting import plot_default_probabilities, print_comparison_table
+from merton_dd.plotting import plot_default_probabilities, print_comparison_table, print_term_structure
 
 
 def prompt_ticker() -> Optional[str]:
@@ -40,6 +40,7 @@ def main() -> None:
         return
     plot_default_probabilities(results, ticker)
     print_comparison_table(results)
+    print_term_structure(results)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ Every value is written and read together with its valuation date, so deleted
 rows can never shift values onto the wrong row.
 """
 from datetime import date
-from typing import Iterable, List, Optional, Tuple
+from typing import Iterable, List, NamedTuple, Optional, Tuple
 
 from psycopg2 import extras, sql
 
@@ -35,9 +35,9 @@ def compute_default_points() -> None:
     """
     default_point = current liabilities + 0.5 * long-term debt, from the row's filing.
 
-    This is the constant KMV barrier H. The debt_structure table (maturity ladder,
-    commercial paper, revolver, undrawn lines) is stored for a future Monte Carlo
-    barrier and is not used here yet.
+    This is the constant KMV barrier H used by Merton and Black-Cox. The KMV
+    Monte Carlo model starts from it and steps it up with the 10-K maturity
+    ladder (models.monte_carlo).
     """
     with transaction() as cur:
         cur.execute("""
@@ -109,24 +109,68 @@ def compute_distance_to_default() -> List[Tuple[date, Optional[float]]]:
     return sorted(((r[0], None if r[1] is None else float(r[1])) for r in rows), reverse=True)
 
 
+def load_monte_carlo_inputs() -> List[Tuple]:
+    """
+    Per solved row, newest first:
+    (statement_date, filing_date, V_A, sigma_A, r, default_point, debt_period_end,
+     principal_year_2, principal_year_3, principal_year_4, principal_year_5).
+
+    Uses Black-Cox's solved asset value and volatility. The debt ladder joins on
+    the row's filing; the debt columns are NULL where there is no 10-K ladder.
+    """
+    rows: List = []
+    with transaction() as cur:
+        cur.execute("""
+            SELECT c.statement_date, c.filing_date, c.bc_market_val_assets, c.bc_asset_vol,
+                   c.riskfreerate, c.default_point, ds.period_end,
+                   ds.principal_year_2, ds.principal_year_3, ds.principal_year_4, ds.principal_year_5
+            FROM calc c
+            LEFT JOIN debt_structure ds ON ds.period_end = c.filing_date
+            WHERE c.bc_market_val_assets IS NOT NULL
+              AND c.bc_asset_vol IS NOT NULL
+              AND c.riskfreerate IS NOT NULL
+              AND c.default_point > 0
+            ORDER BY c.statement_date DESC;
+        """)
+        rows = cur.fetchall()
+    return rows
+
+
 def _float_or_none(x) -> Optional[float]:
     return None if x is None else float(x)
 
 
-def load_results() -> List[Tuple[date, Optional[float], Optional[float], Optional[float], Optional[float]]]:
+class Result(NamedTuple):
+    date: date
+    merton_dd: Optional[float]
+    merton_pd: Optional[float]
+    black_cox_dd: Optional[float]
+    black_cox_pd: Optional[float]
+    mc_dd: Optional[float]                       # equivalent DD of the 1-year Monte Carlo PD
+    mc_pd: Optional[float]                       # 1-year Monte Carlo PD
+    mc_term: Tuple[Optional[float], ...]         # cumulative PD, years 1-5
+    mc_barrier: Optional[str]                    # 'ladder' or 'flat'
+
+
+def load_results() -> List[Result]:
     """
-    (statement_date, merton_dd, merton_pd, black_cox_dd, black_cox_pd), newest first,
-    for every row where at least one model produced a probability. A model that
-    failed on a row gives None for that row.
+    One Result per row where at least one model produced a probability, newest
+    first. A model that failed on a row gives None for that row.
     """
     rows: List = []
     with transaction() as cur:
         cur.execute("""
             SELECT statement_date, distance_to_default, dtd_value,
-                   bc_distance_to_default, bc_default_prob
+                   bc_distance_to_default, bc_default_prob,
+                   mc_distance_to_default, mc_default_prob_1y, mc_default_prob_2y,
+                   mc_default_prob_3y, mc_default_prob_4y, mc_default_prob_5y, mc_barrier
             FROM calc
-            WHERE dtd_value IS NOT NULL OR bc_default_prob IS NOT NULL
+            WHERE dtd_value IS NOT NULL OR bc_default_prob IS NOT NULL OR mc_default_prob_1y IS NOT NULL
             ORDER BY statement_date DESC;
         """)
         rows = cur.fetchall()
-    return [(r[0], *(_float_or_none(v) for v in r[1:])) for r in rows]
+    results = []
+    for r in rows:
+        f = [_float_or_none(v) for v in r[1:11]]
+        results.append(Result(r[0], f[0], f[1], f[2], f[3], f[4], f[5], tuple(f[5:10]), r[11]))
+    return results

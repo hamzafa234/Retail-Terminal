@@ -117,6 +117,13 @@ create table calc (
     bc_asset_vol NUMERIC(10, 9),            -- Black-Cox sigma_A (solved)
     bc_distance_to_default decimal(10, 4),  -- DD with N(-DD) = Black-Cox PD
     bc_default_prob decimal(10, 4),         -- Black-Cox first-passage PD
+    mc_default_prob_1y decimal(10, 4),      -- KMV Monte Carlo cumulative PD by year
+    mc_default_prob_2y decimal(10, 4),
+    mc_default_prob_3y decimal(10, 4),
+    mc_default_prob_4y decimal(10, 4),
+    mc_default_prob_5y decimal(10, 4),
+    mc_distance_to_default decimal(10, 4),  -- DD with N(-DD) = Monte Carlo 1-year PD
+    mc_barrier text,                        -- 'ladder' (10-K maturities) or 'flat'
     foreign key (filing_date) references income_statement(statement_date),
     foreign key (filing_date) references balance_sheet(statement_date),
     foreign key (filing_date) references cashflow_statement(statement_date)

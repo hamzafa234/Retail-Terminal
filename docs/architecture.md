@@ -20,13 +20,14 @@ flowchart LR
     subgraph app["merton_dd (Python)"]
         cli["cli.py<br/>prompts + entry point"]
         pipeline["pipeline.py<br/>orchestrates the run"]
-        plotting["plotting.py<br/>terminal chart"]
+        plotting["plotting.py<br/>models + bond chart, tables"]
 
         subgraph data["data/"]
             sec["sec.py + sec_tags.py"]
             debt["debt_structure.py<br/>Claude + web search"]
             market["market.py"]
             cal["trading_calendar.py"]
+            bonds["bonds.py<br/>bond yield + spread"]
         end
 
         subgraph models["models/"]
@@ -49,10 +50,15 @@ flowchart LR
     yahoo[("Yahoo Finance<br/>prices + ^TNX")]
     claude[("Anthropic API<br/>Claude")]
     nyse[("NYSE calendar<br/>pandas_market_calendars")]
+    finra[("FINRA TRACE<br/>corporate bond trades")]
+    fred[("FRED<br/>Treasury curve")]
     pg[("PostgreSQL 17")]
 
     user --> cli --> pipeline
     cli --> plotting --> user
+    cli -- "pick a bond, then its spread" --> bonds
+    cli --> sec
+    bonds --> finra & fred
     pipeline --> sec & market & cal & debt
     pipeline --> merton & vol & mc
     pipeline --> statements & calc & debtdb
@@ -79,6 +85,8 @@ classDiagram
         +main()
         +prompt_ticker() str
         +prompt_years(low, high) int
+        +choose_bond(ticker) tuple
+        +prompt_bond(listed) Bond
     }
 
     class pipeline {
@@ -95,13 +103,28 @@ classDiagram
     }
 
     class plotting {
-        +plot_default_probabilities(results, ticker)
-        +print_comparison_table(results)
+        +plot_default_probabilities(results, ticker, bond, spread)
+        +print_comparison_table(results, spread)
         +print_term_structure(results)
+        +print_bond_summary(bond, spread)
+        +spread_on(spread, day) float
+    }
+
+    class bonds {
+        +Bond
+        +BondDataError
+        +FinraTrace
+        +search_name(company) str
+        +finra_search(trace, issuer) DataFrame
+        +bond_from_row(row) Bond
+        +fetch_spread(bond, start, end, trace) tuple
+        +build_spread(history, maturity, coupon, benchmark) tuple
+        +main() standalone script
     }
 
     class sec {
         +lookup_cik(ticker) str
+        +lookup_company_name(ticker) str
         +fetch_us_gaap_facts(cik) dict
         +get_company_financials(ticker, statement_type, years) list~dict~
         -_values_from_fallbacks(facts, tags)
@@ -197,6 +220,8 @@ classDiagram
 
     cli --> pipeline
     cli --> plotting
+    cli --> bonds
+    cli --> sec
     pipeline --> sec
     pipeline --> debt_structure
     pipeline --> debt
@@ -234,8 +259,18 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant EXT as SEC / Yahoo
     participant AI as Claude API
+    participant B as data.bonds
+    participant FIN as FINRA / FRED
 
     U->>CLI: ticker, years
+    rect rgb(240, 240, 240)
+    note over CLI,FIN: 0. pick a bond, before any math
+    CLI->>SEC: lookup_company_name(ticker)
+    CLI->>B: search_name("Apple Inc.") gives "Apple"
+    B->>FIN: finra_search (outstanding bonds)
+    CLI->>U: numbered list of bonds
+    U->>CLI: a number, or Enter to skip
+    end
     CLI->>P: run(ticker, years)
 
     rect rgb(235, 242, 255)
@@ -311,7 +346,13 @@ sequenceDiagram
     P->>C: load_results()
     C-->>P: [Result(date, Merton, Black-Cox, Monte Carlo 1y + 1-5y term)]
     P-->>CLI: results
-    CLI->>U: labelled chart (3 models) + comparison table + term structure
+    opt a bond was picked
+    CLI->>B: fetch_spread(bond, oldest result date, today)
+    B->>FIN: daily yields (FINRA) + Treasury curve (FRED)
+    B-->>CLI: bond yield, matching Treasury, spread bp per day
+    end
+    CLI->>U: one figure, 3 model PDs on top and bond spread + yields below (same dates)
+    CLI->>U: comparison table (+ spread column), term structure, bond summary
 ```
 
 ---

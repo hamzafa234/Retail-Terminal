@@ -41,6 +41,7 @@ flowchart LR
             calc["calc.py"]
             debtdb["debt.py"]
             conn["connection.py"]
+            schemapy["schema.py"]
         end
 
         config["config.py<br/>reads .env"]
@@ -58,6 +59,7 @@ flowchart LR
     cli --> plotting --> user
     cli -- "pick a bond, then its spread" --> bonds
     cli --> sec
+    cli -- "on start" --> schemapy --> conn
     bonds --> finra & fred
     pipeline --> sec & market & cal & debt
     pipeline --> merton & vol & mc
@@ -212,6 +214,10 @@ classDiagram
         +transaction(label) cursor
     }
 
+    class schema {
+        +ensure_schema()
+    }
+
     class config {
         +DB_NAME, DB_USER, DB_PASSWORD
         +DB_HOST, DB_PORT
@@ -222,6 +228,8 @@ classDiagram
     cli --> plotting
     cli --> bonds
     cli --> sec
+    cli --> schema
+    schema --> connection
     pipeline --> sec
     pipeline --> debt_structure
     pipeline --> debt
@@ -262,6 +270,7 @@ sequenceDiagram
     participant B as data.bonds
     participant FIN as FINRA / FRED
 
+    CLI->>DB: ensure_schema(): db/schema.sql, all "if not exists"
     U->>CLI: ticker, years
     rect rgb(240, 240, 240)
     note over CLI,FIN: 0. pick a bond, before any math
@@ -476,11 +485,10 @@ flowchart LR
     subgraph host["Your machine"]
         term([Terminal])
         envf[".env"]
-        schema["db/schema.sql"]
     end
 
     subgraph compose["docker compose"]
-        app["app<br/>python:3.12-slim<br/>python3 main.py<br/>stdin_open + tty"]
+        app["app<br/>python:3.12-slim<br/>python3 main.py<br/>stdin_open + tty<br/>applies db/schema.sql on start"]
         dbs["db<br/>postgres:17<br/>healthcheck: pg_isready"]
         vol[("volume: pgdata")]
     end
@@ -488,7 +496,6 @@ flowchart LR
     term -- "docker compose run --rm app" --> app
     envf -. env_file .-> app
     envf -. "POSTGRES_* vars" .-> dbs
-    schema -. "initdb on first start" .-> dbs
     app -- "DB_HOST=db:5432<br/>(waits for healthy)" --> dbs
     dbs --- vol
     term -. "localhost:5433" .-> dbs

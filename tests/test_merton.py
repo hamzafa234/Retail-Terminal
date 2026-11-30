@@ -52,3 +52,55 @@ def test_default_probabilities_known_values():
 def test_default_probability_falls_as_distance_rises():
     probs = default_probabilities([0.5, 1.0, 2.0, 3.0])
     assert probs == sorted(probs, reverse=True)
+
+
+# ---------------------------------------------------------------------------
+# Black-Cox
+# ---------------------------------------------------------------------------
+
+from merton_dd.models.merton import (  # noqa: E402
+    _equity_delta,
+    black_cox_default_probability,
+    black_cox_equity,
+    equivalent_distance_to_default,
+    solve_black_cox,
+)
+
+
+def bc_equity_from_assets(V_A, sigma_A, D, H, r, T):
+    """Forward Black-Cox: equity value and volatility implied by the asset side."""
+    E = black_cox_equity(V_A, D, H, r, sigma_A, T)
+    return E, V_A / E * _equity_delta(V_A, D, H, r, sigma_A, T) * sigma_A
+
+
+@pytest.mark.parametrize("V_A, sigma_A, D", [
+    (200.0, 0.25, 100.0),
+    (150.0, 0.40, 120.0),
+    (5e9, 0.15, 1e9),
+])
+def test_black_cox_solver_recovers_known_assets(V_A, sigma_A, D):
+    E, sigma_E = bc_equity_from_assets(V_A, sigma_A, D, D, 0.04, 1.0)
+    solved_V, solved_sigma = solve_black_cox(E, sigma_E, D, 0.04, 1.0)
+    assert solved_V == pytest.approx(V_A, rel=1e-5)
+    assert solved_sigma == pytest.approx(sigma_A, rel=1e-5)
+
+
+def test_black_cox_equity_approaches_merton_as_barrier_vanishes():
+    V, D, r, s, T = 200.0, 100.0, 0.04, 0.25, 1.0
+    merton_E, _ = equity_from_assets(V, s, D, r, T)
+    assert black_cox_equity(V, D, 1e-6, r, s, T) == pytest.approx(merton_E, rel=1e-9)
+
+
+def test_black_cox_pd_is_at_least_mertons():
+    V, s, D, r, T = 150.0, 0.40, 120.0, 0.04, 1.0
+    merton_dd = (np.log(V / D) + (r - 0.5 * s ** 2) * T) / (s * np.sqrt(T))
+    assert black_cox_default_probability(V, s, D, T, r) >= norm.cdf(-merton_dd)
+
+
+def test_black_cox_pd_is_one_at_or_below_barrier():
+    assert black_cox_default_probability(90.0, 0.3, 100.0, 1.0, 0.04) == 1.0
+
+
+def test_equivalent_dd_inverts_the_normal():
+    assert equivalent_distance_to_default(0.5) == pytest.approx(0.0)
+    assert equivalent_distance_to_default(norm.cdf(-2.1)) == pytest.approx(2.1)

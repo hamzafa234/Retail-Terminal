@@ -77,16 +77,18 @@ classDiagram
 
     class pipeline {
         +HORIZON_YEARS = 1
-        +run(ticker, years) tuple
+        +run(ticker, years) list~tuple~
         +load_statements(ticker, years)
         +equity_volatilities(ticker, dates) list~float~
-        +write_market_inputs(ticker, ids, dates)
-        +solve_and_store_assets()
-        +store_default_probabilities()
+        +write_market_inputs(ticker, dates)
+        +solve_and_store_merton(inputs)
+        +store_merton_probabilities()
+        +solve_and_store_black_cox(inputs)
     }
 
     class plotting {
-        +plot_default_probabilities(dates, probabilities)
+        +plot_default_probabilities(results, ticker)
+        +print_comparison_table(results)
     }
 
     class sec {
@@ -118,7 +120,12 @@ classDiagram
     class merton {
         +solve_merton(E, sigma_E, D, r, T) tuple
         +default_probabilities(dds) list~float~
-        -_solve_one(E, sigma_E, D, r, T)
+        +solve_black_cox(E, sigma_E, D, r, T, H) tuple
+        +black_cox_equity(V, K, H, r, sigma, T) float
+        +black_cox_default_probability(V_A, sigma_A, H, T, mu) float
+        +equivalent_distance_to_default(pd) float
+        -_solve_merton_one(E, sigma_E, D, r, T)
+        -_solve_black_cox_one(E, sigma_E, D, H, r, T)
     }
 
     class volatility {
@@ -237,7 +244,7 @@ sequenceDiagram
     end
 
     rect rgb(255, 235, 235)
-    note over P,DB: 5. Solve Merton
+    note over P,DB: 5. Solve both models on the same inputs
     P->>C: load_merton_inputs()
     C-->>P: (date, E, σE, D, r) rows
     P->>M: solve_merton(E, σE, D, r, T=1)
@@ -247,12 +254,16 @@ sequenceDiagram
     C-->>P: [(date, DD)]
     P->>M: default_probabilities(DDs) = N(-DD)
     P->>C: write_column("dtd_value", ...)
+    P->>M: solve_black_cox(E, σE, D, r, T=1), barrier H = D
+    M-->>P: V_A, σA (NaN if not converged)
+    P->>M: black_cox_default_probability, equivalent_distance_to_default
+    P->>C: write_column("bc_*", ...)
     end
 
     P->>C: load_results()
-    C-->>P: [(date, PD)]
-    P-->>CLI: dates, probabilities
-    CLI->>U: plot_default_probabilities (plotext)
+    C-->>P: [(date, Merton DD, PD, Black-Cox DD, PD)]
+    P-->>CLI: results
+    CLI->>U: labelled chart (plotext) + comparison table
 ```
 
 ---
@@ -282,8 +293,12 @@ erDiagram
         bigint default_point "D = CL + 0.5 LTD"
         bigint market_val_assets "V_A (solved)"
         numeric asset_vol "sigma_A (solved)"
-        decimal distance_to_default "DD"
-        decimal dtd_value "PD = N(-DD)"
+        decimal distance_to_default "Merton DD"
+        decimal dtd_value "Merton PD = N(-DD)"
+        bigint bc_market_val_assets "Black-Cox V_A"
+        numeric bc_asset_vol "Black-Cox sigma_A"
+        decimal bc_distance_to_default "N(-DD) = Black-Cox PD"
+        decimal bc_default_prob "Black-Cox first-passage PD"
     }
 
     income_statement {
@@ -326,12 +341,20 @@ stateDiagram-v2
     Seeded --> MarketInputs: write_market_inputs()<br/>volatility, share_price, riskfreerate
     MarketInputs --> Derived: compute_default_points()<br/>compute_market_caps()
     Derived --> Deleted: default_point = 0
-    Derived --> Solved: solve_merton()<br/>market_val_assets, asset_vol
     Derived --> Skipped: any input NULL<br/>(filtered by load_merton_inputs)
-    Solved --> HasDD: compute_distance_to_default()
-    HasDD --> HasPD: dtd_value = N(-DD)
-    Solved --> Skipped: DD undefined (NULL)
-    HasPD --> [*]: load_results() → plot
+    Derived --> Solved: inputs complete
+
+    state Solved {
+        direction LR
+        state "Merton" as M
+        state "Black-Cox" as BC
+        [*] --> M: solve_merton()
+        M --> M_PD: compute_distance_to_default()<br/>dtd_value = N(-DD)
+        [*] --> BC: solve_black_cox()
+        BC --> BC_PD: bc_default_prob<br/>bc_distance_to_default
+    }
+
+    Solved --> [*]: load_results() → chart + table
     Deleted --> [*]
     Skipped --> [*]
 ```

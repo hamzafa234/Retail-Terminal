@@ -90,8 +90,9 @@ def compute_distance_to_default() -> List[Tuple[date, Optional[float]]]:
             UPDATE calc
             SET distance_to_default = CASE
                 WHEN market_val_assets <= 0 OR default_point <= 0 OR asset_vol <= 0 THEN NULL
-                WHEN market_val_assets / default_point < 1e-300 THEN -700.0
-                ELSE (LN(market_val_assets / default_point)
+                -- ::NUMERIC: both columns are BIGINT, and BIGINT / BIGINT is integer division.
+                WHEN market_val_assets::NUMERIC / default_point < 1e-300 THEN -700.0
+                ELSE (LN(market_val_assets::NUMERIC / default_point)
                       + (riskfreerate - 0.5 * POWER(asset_vol, 2)) * 1.0)
                      / (asset_vol * SQRT(1.0))
             END
@@ -102,15 +103,24 @@ def compute_distance_to_default() -> List[Tuple[date, Optional[float]]]:
     return sorted(((r[0], None if r[1] is None else float(r[1])) for r in rows), reverse=True)
 
 
-def load_results() -> List[Tuple[date, float]]:
-    """(statement_date, default probability) for every row that has one, newest first."""
+def _float_or_none(x) -> Optional[float]:
+    return None if x is None else float(x)
+
+
+def load_results() -> List[Tuple[date, Optional[float], Optional[float], Optional[float], Optional[float]]]:
+    """
+    (statement_date, merton_dd, merton_pd, black_cox_dd, black_cox_pd), newest first,
+    for every row where at least one model produced a probability. A model that
+    failed on a row gives None for that row.
+    """
     rows: List = []
     with transaction() as cur:
         cur.execute("""
-            SELECT statement_date, dtd_value
+            SELECT statement_date, distance_to_default, dtd_value,
+                   bc_distance_to_default, bc_default_prob
             FROM calc
-            WHERE dtd_value IS NOT NULL
+            WHERE dtd_value IS NOT NULL OR bc_default_prob IS NOT NULL
             ORDER BY statement_date DESC;
         """)
         rows = cur.fetchall()
-    return [(r[0], float(r[1])) for r in rows]
+    return [(r[0], *(_float_or_none(v) for v in r[1:])) for r in rows]

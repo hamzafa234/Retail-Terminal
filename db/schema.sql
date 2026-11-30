@@ -112,7 +112,11 @@ create table calc (
     asset_vol NUMERIC(10, 9),
     default_point BIGINT,
     distance_to_default decimal(10, 4),
-    dtd_value decimal(10, 4),
+    dtd_value decimal(10, 4),               -- Merton PD = N(-DD)
+    bc_market_val_assets BIGINT,            -- Black-Cox V_A (solved)
+    bc_asset_vol NUMERIC(10, 9),            -- Black-Cox sigma_A (solved)
+    bc_distance_to_default decimal(10, 4),  -- DD with N(-DD) = Black-Cox PD
+    bc_default_prob decimal(10, 4),         -- Black-Cox first-passage PD
     foreign key (filing_date) references income_statement(statement_date),
     foreign key (filing_date) references balance_sheet(statement_date),
     foreign key (filing_date) references cashflow_statement(statement_date)

@@ -48,22 +48,23 @@ def run_result(test_db, monkeypatch):
     monkeypatch.setattr(pipeline, "get_closing_prices", lambda t, ds: [PRICE[d] for d in ds])
     monkeypatch.setattr(pipeline, "get_treasury_yields", lambda ds: [0.04] * len(ds))
 
-    dates, probs = pipeline.run("TEST", 5)
+    results = pipeline.run("TEST", 5)
 
     conn = connect()
     cur = conn.cursor()
     cur.execute("""SELECT statement_date, filing_date, share_price, volatility, market_cap,
-                          default_point, market_val_assets, dtd_value
+                          default_point, market_val_assets, dtd_value,
+                          bc_market_val_assets, bc_default_prob, distance_to_default, bc_distance_to_default
                    FROM calc ORDER BY statement_date DESC""")
     rows = {r[0]: r for r in cur.fetchall()}
     cur.execute("SELECT statement_date FROM income_statement ORDER BY statement_date DESC")
     income_dates = [r[0] for r in cur.fetchall()]
     conn.close()
-    return dates, probs, rows, income_dates
+    return results, rows, income_dates
 
 
 def test_unusable_quarters_are_removed(run_result):
-    _, _, rows, _ = run_result
+    _, rows, _ = run_result
     assert set(rows) == {LATEST, Q1, Q4}   # Q2: no balance sheet, Q3: default point 0
 
 
@@ -74,7 +75,7 @@ def test_statement_tables_hold_only_real_filings(run_result):
 
 
 def test_each_row_points_at_its_filing(run_result):
-    _, _, rows, _ = run_result
+    _, rows, _ = run_result
     assert rows[LATEST][1] == Q1           # latest close uses the most recent filing
     for d in (Q1, Q4):
         assert rows[d][1] == d
@@ -93,7 +94,7 @@ def test_calc_rejects_a_filing_that_is_not_in_every_statement(run_result):
 
 
 def test_every_value_lands_on_its_own_date(run_result):
-    _, _, rows, _ = run_result
+    _, rows, _ = run_result
     for d, (_, _, price, vol, cap, *_rest) in rows.items():
         shares = SHARES[Q1] if d == LATEST else SHARES[d]   # latest reuses the last quarter
         assert float(price) == PRICE[d]
@@ -102,21 +103,52 @@ def test_every_value_lands_on_its_own_date(run_result):
 
 
 def test_default_points(run_result):
-    _, _, rows, _ = run_result
+    _, rows, _ = run_result
     assert float(rows[Q1][5]) == LIABILITIES[Q1] + 0.5 * DEBT[Q1]
     assert float(rows[Q4][5]) == LIABILITIES[Q4] + 0.5 * DEBT[Q4]
     assert rows[LATEST][5] == rows[Q1][5]   # latest copies the last quarter
 
 
 def test_every_remaining_row_is_solved(run_result):
-    _, _, rows, _ = run_result
+    _, rows, _ = run_result
     for r in rows.values():
         assert r[6] is not None and float(r[6]) > 0    # market value of assets
         assert r[7] is not None                         # default probability
 
 
 def test_returned_results_match_the_table(run_result):
-    dates, probs, rows, _ = run_result
-    assert dates == [LATEST, Q1, Q4]     # newest first
-    assert len(probs) == len(dates)
-    assert probs == [float(rows[d][7]) for d in dates]
+    results, rows, _ = run_result
+    assert [r[0] for r in results] == [LATEST, Q1, Q4]     # newest first
+    for d, m_dd, m_pd, bc_dd, bc_pd in results:
+        assert m_pd == float(rows[d][7])
+        assert bc_pd == float(rows[d][9])
+        assert m_dd == float(rows[d][10])
+        assert bc_dd == float(rows[d][11])
+
+
+def test_black_cox_is_solved_for_every_row(run_result):
+    _, rows, _ = run_result
+    for r in rows.values():
+        assert r[8] is not None and float(r[8]) > 0    # Black-Cox market value of assets
+        assert r[9] is not None                         # Black-Cox default probability
+
+
+def test_black_cox_is_never_safer_than_merton(run_result):
+    """First passage before T includes default at T, so Black-Cox PD >= Merton PD."""
+    results, _, _ = run_result
+    for _, m_dd, m_pd, bc_dd, bc_pd in results:
+        assert bc_pd >= m_pd
+        assert bc_dd <= m_dd + 1e-3
+
+
+def test_merton_dd_matches_python_formula(run_result):
+    """Regression: SQL computed ln(V/D) with BIGINT integer division, truncating V/D."""
+    import math
+    conn = connect()
+    cur = conn.cursor()
+    cur.execute("SELECT market_val_assets, default_point, riskfreerate, asset_vol, distance_to_default FROM calc")
+    for V, D, r, s, dd in cur.fetchall():
+        V, D, r, s = float(V), float(D), float(r), float(s)
+        expected = (math.log(V / D) + (r - 0.5 * s ** 2)) / s
+        assert float(dd) == pytest.approx(expected, abs=1e-3)
+    conn.close()

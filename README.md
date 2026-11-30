@@ -1,6 +1,6 @@
 # merton_dd
 
-Merton distance-to-default for a single ticker, using SEC XBRL statements, Yahoo Finance prices and a local PostgreSQL database.
+Merton and Black–Cox distance-to-default for a single ticker, side by side, using SEC XBRL statements, Yahoo Finance prices and a local PostgreSQL database.
 
 ## Run
 
@@ -38,7 +38,7 @@ merton_dd/
 ├── cli.py                 prompts for ticker/years, runs the pipeline, plots
 ├── __main__.py            enables `python -m merton_dd`
 ├── pipeline.py            the end-to-end run, step by step
-├── plotting.py            terminal plot of default probabilities
+├── plotting.py            labelled chart + comparison table of both models
 ├── data/
 │   ├── sec.py             EDGAR fetch + parsing into per-period rows
 │   ├── sec_tags.py        XBRL tag fallbacks (edit this to add tags)
@@ -49,7 +49,7 @@ merton_dd/
 │   ├── statements.py      statement tables: clear, insert, date alignment
 │   └── calc.py            calc table: write a column, default point, market cap, DD
 └── models/
-    ├── merton.py          solve_merton, default_probabilities
+    ├── merton.py          Merton + Black–Cox: solvers, default probabilities
     └── volatility.py      annualized equity volatility
 ```
 
@@ -90,3 +90,23 @@ Nothing is ever matched up by list position or by surrogate `id`. `build_calc_ro
 The latest-trading-day row in `calc` has no filing of its own: its `filing_date` is the most recent filing, so it uses that quarter's share count and default point with the current share price. The statement tables only ever hold real SEC filings.
 
 If your Docker database was created with the old schema, recreate it so `schema.sql` runs again: `docker compose down -v && docker compose up -d db` (this wipes the volume; the app clears its tables on every run anyway).
+
+## Two models
+
+Every run solves both models on the same inputs (market cap, equity volatility, default point, risk-free rate) and shows them on one labelled chart plus a table:
+
+- **Merton**: the firm defaults only if assets are below the default point at the 1-year horizon. Columns `market_val_assets`, `asset_vol`, `distance_to_default`, `dtd_value`.
+- **Black–Cox**: the firm defaults the first time assets touch the default point (the barrier), at any time before the horizon. Columns `bc_market_val_assets`, `bc_asset_vol`, `bc_distance_to_default`, `bc_default_prob`. The barrier and the debt face value are both the default point.
+
+Both PDs are risk-neutral (asset drift = r). Black–Cox's PD is never below Merton's for the same firm. PDs are stored to 4 dp, so very safe firms show 0.0000 for both; the distance-to-default columns still show the difference.
+
+An existing database needs the four Black–Cox columns. Either recreate it (`docker compose down -v`), or add them in place:
+
+```sql
+ALTER TABLE calc
+  ADD COLUMN IF NOT EXISTS bc_market_val_assets BIGINT,
+  ADD COLUMN IF NOT EXISTS bc_asset_vol NUMERIC(10, 9),
+  ADD COLUMN IF NOT EXISTS bc_distance_to_default decimal(10, 4),
+  ADD COLUMN IF NOT EXISTS bc_default_prob decimal(10, 4);
+```
+

@@ -2,7 +2,7 @@
 from typing import Optional
 
 from merton_dd import pipeline
-from merton_dd.plotting import plot_default_probabilities
+from merton_dd.plotting import plot_default_probabilities, print_comparison_table
 
 
 def prompt_ticker() -> Optional[str]:
@@ -34,8 +34,12 @@ def main() -> None:
     if ticker is None:
         return
     years = prompt_years()
-    dates, probabilities = pipeline.run(ticker, years)
-    plot_default_probabilities(dates, probabilities)
+    results = pipeline.run(ticker, years)
+    if not results:
+        print("No results: neither model could be solved for any date.")
+        return
+    plot_default_probabilities(results, ticker)
+    print_comparison_table(results)
 
 
 if __name__ == "__main__":

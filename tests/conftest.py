@@ -47,10 +47,14 @@ def _create_schema():
         cur.execute(f"CREATE TABLE {table} (id SERIAL PRIMARY KEY, statement_date DATE UNIQUE, {cols})")
     cur.execute("""
         CREATE TABLE calc (
+            -- Same column types as db/schema.sql: BIGINT columns matter, because
+            -- dividing two BIGINTs in SQL is integer division.
             statement_date DATE PRIMARY KEY, filing_date DATE NOT NULL,
-            volatility NUMERIC, share_price NUMERIC, riskfreerate NUMERIC,
-            default_point NUMERIC, market_cap NUMERIC, market_val_assets NUMERIC,
-            asset_vol NUMERIC, distance_to_default NUMERIC, dtd_value NUMERIC,
+            volatility NUMERIC(10, 9), share_price DECIMAL(10, 4), riskfreerate NUMERIC(10, 6),
+            default_point BIGINT, market_cap BIGINT, market_val_assets BIGINT,
+            asset_vol NUMERIC(10, 9), distance_to_default DECIMAL(10, 4), dtd_value DECIMAL(10, 4),
+            bc_market_val_assets BIGINT, bc_asset_vol NUMERIC(10, 9),
+            bc_distance_to_default DECIMAL(10, 4), bc_default_prob DECIMAL(10, 4),
             FOREIGN KEY (filing_date) REFERENCES income_statement (statement_date),
             FOREIGN KEY (filing_date) REFERENCES balance_sheet (statement_date),
             FOREIGN KEY (filing_date) REFERENCES cashflow_statement (statement_date)

@@ -1,4 +1,4 @@
-"""End-to-end run for one ticker: fetch statements, build model inputs, solve Merton, store results.
+"""End-to-end run for one ticker: fetch statements, build model inputs, solve Merton and Black-Cox, store results.
 
 Values are always passed to the database as (statement_date, value) pairs,
 never by list position, so rows that are skipped or deleted can't shift data
@@ -14,7 +14,13 @@ from merton_dd.data.sec import get_company_financials
 from merton_dd.data.trading_calendar import get_last_n_trading_days, get_last_nyse_close_date
 from merton_dd.db import calc as calc_db
 from merton_dd.db import statements as statements_db
-from merton_dd.models.merton import default_probabilities, solve_merton
+from merton_dd.models.merton import (
+    black_cox_default_probability,
+    default_probabilities,
+    equivalent_distance_to_default,
+    solve_black_cox,
+    solve_merton,
+)
 from merton_dd.models.volatility import annualized_volatility
 
 HORIZON_YEARS = 1
@@ -45,46 +51,78 @@ def write_market_inputs(ticker: str, dates: List[date]) -> None:
     calc_db.write_column("riskfreerate", zip(dates, get_treasury_yields(dates)))
 
 
-def solve_and_store_assets() -> None:
-    inputs = calc_db.load_merton_inputs()
-    if not inputs:
-        raise RuntimeError("No rows have complete inputs (market cap, volatility, default point, rate).")
+def _known(dates, values):
+    """(date, value) pairs, dropping NaN/None (e.g. a solver that didn't converge).
 
+    Skipped rows just stay NULL in calc, which is what they started as.
+    """
+    for d, v in zip(dates, values):
+        if v is not None and np.isfinite(v):
+            yield d, v
+
+
+def solve_and_store_merton(inputs) -> None:
     dates, caps, vols, default_points, rates = (list(col) for col in zip(*inputs))
     asset_values, asset_vols = solve_merton(caps, vols, default_points, rates, HORIZON_YEARS)
 
-    # solve_merton returns plain floats when there is a single row.
+    # The solvers return plain floats when there is a single row.
     asset_values = np.atleast_1d(asset_values)
     asset_vols = np.atleast_1d(asset_vols)
 
-    calc_db.write_column("market_val_assets", zip(dates, (int(v) for v in asset_values)))
-    calc_db.write_column("asset_vol", zip(dates, (float(s) for s in asset_vols)))
+    calc_db.write_column("market_val_assets", ((d, int(v)) for d, v in _known(dates, asset_values)))
+    calc_db.write_column("asset_vol", ((d, float(s)) for d, s in _known(dates, asset_vols)))
 
 
-def store_default_probabilities() -> None:
+def store_merton_probabilities() -> None:
     distances = [(d, dd) for d, dd in calc_db.compute_distance_to_default() if dd is not None]
-    print(distances)
     if not distances:
         return
     dates, dds = zip(*distances)
     calc_db.write_column("dtd_value", zip(dates, default_probabilities(dds)))
 
 
-def run(ticker: str, years: int) -> Tuple[List[date], List[float]]:
-    """Returns (dates, default probabilities), newest first, for every row that has a result."""
+def solve_and_store_black_cox(inputs) -> None:
+    """
+    Black-Cox first-passage model on the same inputs as Merton. The default point
+    is used as both the barrier H and the debt face value (solve_black_cox's default).
+    PD is risk-neutral (drift = r), matching how the Merton DD is computed.
+    """
+    dates, caps, vols, default_points, rates = (list(col) for col in zip(*inputs))
+    asset_values, asset_vols = solve_black_cox(caps, vols, default_points, rates, HORIZON_YEARS)
+    asset_values = np.atleast_1d(asset_values)
+    asset_vols = np.atleast_1d(asset_vols)
+
+    pds = np.atleast_1d(black_cox_default_probability(
+        asset_values, asset_vols, default_points, HORIZON_YEARS, rates))
+    dds = np.atleast_1d(equivalent_distance_to_default(pds))
+
+    calc_db.write_column("bc_market_val_assets", ((d, int(v)) for d, v in _known(dates, asset_values)))
+    calc_db.write_column("bc_asset_vol", ((d, float(s)) for d, s in _known(dates, asset_vols)))
+    calc_db.write_column("bc_distance_to_default", ((d, round(float(x), 4)) for d, x in _known(dates, dds)))
+    calc_db.write_column("bc_default_prob", ((d, round(float(p), 4)) for d, p in _known(dates, pds)))
+
+
+def run(ticker: str, years: int) -> List[Tuple]:
+    """
+    Runs both models. Returns (date, merton_dd, merton_pd, black_cox_dd, black_cox_pd)
+    rows, newest first; a value is None where that model had no result.
+    """
     load_statements(ticker, years)
 
     dates = statements_db.build_calc_rows(get_last_nyse_close_date())
-    print(dates)
 
     write_market_inputs(ticker, dates)
     calc_db.compute_default_points()
     calc_db.compute_market_caps()
 
-    # Drop unusable rows *before* solving, so the solver only sees real data.
+    # Drop unusable rows *before* solving, so the solvers only see real data.
     calc_db.remove_rows_without_default_point()
-    solve_and_store_assets()
-    store_default_probabilities()
+    inputs = calc_db.load_merton_inputs()
+    if not inputs:
+        raise RuntimeError("No rows have complete inputs (market cap, volatility, default point, rate).")
 
-    results = calc_db.load_results()
-    return [d for d, _ in results], [p for _, p in results]
+    solve_and_store_merton(inputs)
+    store_merton_probabilities()
+    solve_and_store_black_cox(inputs)
+
+    return calc_db.load_results()

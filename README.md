@@ -1,6 +1,6 @@
 # merton_dd
 
-Merton, Black–Cox and KMV Monte Carlo default probabilities for a single ticker, side by side, using SEC XBRL statements, Yahoo Finance prices, a debt maturity ladder that Claude researches on the web, and a local PostgreSQL database. Diagrams of the modules, one run and the schema are in [`docs/architecture.md`](docs/architecture.md).
+Merton, Black–Cox and KMV Monte Carlo default probabilities for a single ticker, side by side, using SEC XBRL statements, Yahoo Finance prices, a debt maturity ladder that Claude researches on the web, and a local PostgreSQL database. Next to them it charts one of the company's bonds (yield and spread over Treasuries, from FINRA and FRED), so the models can be compared with what the market thinks. Diagrams of the modules, one run and the schema are in [`docs/architecture.md`](docs/architecture.md).
 
 ## Run
 
@@ -8,6 +8,8 @@ Merton, Black–Cox and KMV Monte Carlo default probabilities for a single ticke
 pip install -r requirements.txt
 python -m merton_dd        # or: python main.py
 ```
+
+You're asked for a ticker, how many years of data, and then which of the company's bonds to compare against (or Enter to skip). See [Bond comparison](#bond-comparison).
 
 ## Tests
 
@@ -23,6 +25,7 @@ pytest
 | `tests/test_volatility.py` | annualized volatility on prices with known answers |
 | `tests/test_sec.py` | SEC parsing: tag fallbacks, 10-K/10-Q filtering, year cutoff, gap filling (fake data, no network) |
 | `tests/test_market.py` | next-trading-day prices and back-filled yields (fake yfinance, no network) |
+| `tests/test_bonds.py` | bond search names, picking a bond (and skipping, retrying, FINRA down), spread maths, the bond is chosen before the models run, one combined figure (fake FINRA/FRED, no network) |
 | `tests/test_debt_structure.py` | 10-K lookup, the Claude web-search request, `pause_turn` resumes and its failure modes (fake EDGAR and client, no network, no cost) |
 | `tests/test_pipeline.py` | a full run against Postgres (with the Claude step faked); every value lands on the right date even with id gaps and deleted rows; the ladder reaches the right rows |
 
@@ -39,16 +42,17 @@ The debt-structure step also reads `ANTHROPIC_API_KEY` (required for it; without
 ```
 merton_dd/
 ├── config.py              DB + SEC settings (env-overridable)
-├── cli.py                 prompts for ticker/years, runs the pipeline, plots
+├── cli.py                 prompts for ticker/years/bond, runs the pipeline, plots
 ├── __main__.py            enables `python -m merton_dd`
 ├── pipeline.py            the end-to-end run, step by step
-├── plotting.py            labelled chart, comparison table, Monte Carlo term structure
+├── plotting.py            model PDs + bond spread in one figure, comparison table, term structure
 ├── data/
 │   ├── sec.py             EDGAR fetch + parsing into per-period rows
 │   ├── sec_tags.py        XBRL tag fallbacks (edit this to add tags)
 │   ├── debt_structure.py  Claude searches the web → debt maturities + short-term funding
 │   ├── market.py          prices, Treasury yields (yfinance)
-│   └── trading_calendar.py NYSE trading-day helpers
+│   ├── trading_calendar.py NYSE trading-day helpers
+│   └── bonds.py           FINRA bond search + history, FRED Treasury curve, spread (also a standalone script)
 ├── db/
 │   ├── connection.py      one connect() + a transaction() context manager
 │   ├── statements.py      statement tables: clear, insert, date alignment
@@ -162,3 +166,21 @@ ALTER TABLE calc
   ADD COLUMN IF NOT EXISTS mc_barrier text;
 ```
 
+
+## Bond comparison
+
+Right after the ticker and years, **before any model is run**, the CLI looks the company up on FINRA's public bond data (TRACE) and lists its outstanding bonds: CUSIP, coupon, maturity, callable, S&P rating, last yield and last trade. Type a number to pick one, or press Enter to skip. The search uses the SEC company name minus legal suffixes ("Apple Inc." searches "Apple"); if nothing is found you can type another issuer name, such as a finance subsidiary ("Ford Motor Credit").
+
+After the models finish, the bond's daily closing yield is downloaded from FINRA for the same dates as the models (oldest valuation date to today), with the Treasury curve from FRED interpolated to the bond's remaining maturity (the G-spread benchmark). The output is printed together:
+
+- **One figure, two charts on the same date axis**: the three models' 1-year PDs on top, and underneath the bond's spread over Treasuries (bp, left axis) with the bond and Treasury yields (%, right axis).
+- The comparison table gains a **Spread bp** column: the spread on each valuation date (last trade on or before it).
+- A short summary: latest yield, Treasury and spread, the range, and the change over 1 month, 3 months and 1 year.
+
+Spreads use the last trade's yield each day, so thinly traded bonds are noisy, and callable bonds are compared on yield to maturity. No API key is needed. If FINRA or FRED can't be reached, the bond part is skipped and the models are shown on their own.
+
+The same module still runs on its own, with its own terminal charts and options (`--search`, `--bond "Apple 4.5 2034"`, `--cusip`, `--tenor 10Y`, `--benchmark 10Y`, `--corp-csv`, `--demo`, `--save`):
+
+```bash
+python -m merton_dd.data.bonds --search "Apple"
+```

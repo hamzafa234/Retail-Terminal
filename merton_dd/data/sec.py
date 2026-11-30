@@ -12,14 +12,22 @@ FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 PRIMARY_FORMS = ("10-Q", "10-K")
 
 
-def lookup_cik(ticker: str) -> Optional[str]:
+def _ticker_entry(ticker: str) -> Optional[Dict]:
     resp = requests.get(TICKERS_URL, headers=config.SEC_HEADERS)
     resp.raise_for_status()
     ticker = ticker.upper().strip()
-    return next(
-        (str(v["cik_str"]).zfill(10) for v in resp.json().values() if v["ticker"] == ticker),
-        None,
-    )
+    return next((v for v in resp.json().values() if v["ticker"] == ticker), None)
+
+
+def lookup_cik(ticker: str) -> Optional[str]:
+    entry = _ticker_entry(ticker)
+    return str(entry["cik_str"]).zfill(10) if entry else None
+
+
+def lookup_company_name(ticker: str) -> Optional[str]:
+    """SEC's company title for a ticker, e.g. 'Apple Inc.'."""
+    entry = _ticker_entry(ticker)
+    return entry["title"] if entry else None
 
 
 def fetch_us_gaap_facts(cik: str) -> Dict:

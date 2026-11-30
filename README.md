@@ -2,12 +2,35 @@
 
 Merton, Black–Cox and KMV Monte Carlo default probabilities for a single ticker, side by side, using SEC XBRL statements, Yahoo Finance prices, a debt maturity ladder that Claude researches on the web, and a local PostgreSQL database. Next to them it charts one of the company's bonds (yield and spread over Treasuries, from FINRA and FRED), so the models can be compared with what the market thinks. Diagrams of the modules, one run and the schema are in [`docs/architecture.md`](docs/architecture.md).
 
-## Run
+## Setup
+
+You need [Docker](https://docs.docker.com/get-docker/). Then:
 
 ```bash
-pip install -r requirements.txt
-python -m merton_dd        # or: python main.py
+cp .env.example .env              # then edit .env: put your name and email in SEC_USER_AGENT
+docker compose run --rm app       # starts the database, sets up its tables, runs the app
 ```
+
+That's it. Two settings in `.env` are yours to fill in:
+
+- `SEC_USER_AGENT` (**required**): your name and email. SEC asks every program that downloads filings to identify itself.
+- `ANTHROPIC_API_KEY` (optional): lets Claude research the company's debt maturities. Without it that step is skipped and the Monte Carlo model uses a flat barrier.
+
+Everything else has a working default. The app creates and upgrades the database tables itself on every start. If something is missing it stops straight away and tells you what to fix.
+
+### Without Docker for the app
+
+To run the Python yourself (e.g. while developing), keep Postgres in Docker and run the app on your machine:
+
+```bash
+docker compose up -d db           # just the database, on localhost:5433
+pip install -r requirements.txt
+python -m merton_dd               # or: python main.py
+```
+
+The default `DB_HOST=localhost` / `DB_PORT=5433` already point at it. For your own Postgres instead, set the `DB_*` lines in `.env` (usually port 5432); the app creates the database if it doesn't exist.
+
+## Using it
 
 You're asked for a ticker, how many years of data, and then which of the company's bonds to compare against (or Enter to skip). See [Bond comparison](#bond-comparison).
 
@@ -33,7 +56,7 @@ The pipeline tests need Postgres running and use a separate database, `fin_data_
 
 ## Configuration
 
-Database settings come from environment variables (`DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `SEC_USER_AGENT`) with the old values as defaults — see `merton_dd/config.py`. `.env` is loaded automatically.
+Settings come from environment variables, loaded automatically from `.env` (see [`.env.example`](.env.example) for all of them, with comments). Only `SEC_USER_AGENT` is required. The database settings default to the Docker database: `DB_NAME=fin_data`, `DB_USER=postgres`, `DB_PASSWORD=postgres`, `DB_HOST=localhost`, `DB_PORT=5433`, the same defaults in `merton_dd/config.py` and `docker-compose.yml`. That database only listens on `127.0.0.1`, so the default password isn't reachable from your network. `merton_dd/config.py` checks the settings at startup and explains anything missing.
 
 The debt-structure step also reads `ANTHROPIC_API_KEY` (required for it; without it the step is skipped) and `DEBT_MODEL` (optional, default `claude-opus-5-5`). See [Debt structure (Claude)](#debt-structure-claude).
 

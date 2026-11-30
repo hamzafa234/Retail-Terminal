@@ -44,7 +44,7 @@ flowchart LR
             schemapy["schema.py"]
         end
 
-        config["config.py<br/>reads .env"]
+        config["config.py<br/>reads .env, defaults,<br/>check() on start"]
     end
 
     edgar[("SEC EDGAR<br/>XBRL companyfacts")]
@@ -222,6 +222,7 @@ classDiagram
         +DB_NAME, DB_USER, DB_PASSWORD
         +DB_HOST, DB_PORT
         +SEC_HEADERS
+        +check()
     }
 
     cli --> pipeline
@@ -229,6 +230,7 @@ classDiagram
     cli --> bonds
     cli --> sec
     cli --> schema
+    cli --> config
     schema --> connection
     pipeline --> sec
     pipeline --> debt_structure
@@ -484,7 +486,7 @@ stateDiagram-v2
 flowchart LR
     subgraph host["Your machine"]
         term([Terminal])
-        envf[".env"]
+        envf[".env<br/>copied from .env.example"]
     end
 
     subgraph compose["docker compose"]
@@ -494,10 +496,10 @@ flowchart LR
     end
 
     term -- "docker compose run --rm app" --> app
-    envf -. env_file .-> app
-    envf -. "POSTGRES_* vars" .-> dbs
+    envf -. "env_file (optional)" .-> app
+    envf -. "DB_* or defaults<br/>→ POSTGRES_*" .-> dbs
     app -- "DB_HOST=db:5432<br/>(waits for healthy)" --> dbs
     dbs --- vol
-    term -. "localhost:5433" .-> dbs
+    term -. "127.0.0.1:5433" .-> dbs
     app -- internet --> ext[("SEC EDGAR<br/>Yahoo Finance")]
 ```

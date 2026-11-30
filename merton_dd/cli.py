@@ -2,10 +2,13 @@
 from datetime import date
 from typing import Optional, Tuple
 
+import sys
+
 import pandas as pd
+import psycopg2
 import requests
 
-from merton_dd import pipeline
+from merton_dd import config, pipeline
 from merton_dd.data import bonds
 from merton_dd.data.sec import lookup_company_name
 from merton_dd.db.schema import ensure_schema
@@ -83,8 +86,24 @@ def choose_bond(ticker: str) -> Tuple[Optional[bonds.Bond], Optional[bonds.Finra
         return None, None
 
 
+def startup_checks() -> None:
+    """Settings and database, before any prompts, so a setup problem shows up straight away."""
+    try:
+        config.check()
+    except config.ConfigError as e:
+        sys.exit(f"Setup problem: {e}")
+    try:
+        ensure_schema()
+    except psycopg2.OperationalError as e:
+        sys.exit(
+            f"Can't connect to Postgres at {config.DB_HOST}:{config.DB_PORT} as {config.DB_USER}.\n"
+            "Start it with `docker compose up -d db`, or check the DB_* settings in .env.\n"
+            f"Details: {str(e).strip()}"
+        )
+
+
 def main() -> None:
-    ensure_schema()   # before any prompts, so a database problem shows up straight away
+    startup_checks()
     ticker = prompt_ticker()
     if ticker is None:
         return

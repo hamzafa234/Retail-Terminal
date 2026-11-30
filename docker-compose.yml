@@ -2,15 +2,16 @@ services:
   db:
     image: postgres:17
     environment:
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-      POSTGRES_DB: ${DB_NAME}
+      # Same defaults as merton_dd/config.py; .env overrides them
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${DB_NAME:-fin_data}
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"   # reachable from this machine only, not your network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-fin_data}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -19,7 +20,9 @@ services:
     build: .
     stdin_open: true   # keep stdin open so the CLI's input() prompts work
     tty: true
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false   # works without one; config.py has defaults and says what's missing
     environment:
       DB_HOST: db
       DB_PORT: "5432"

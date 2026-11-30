@@ -83,18 +83,21 @@ classDiagram
 
     class pipeline {
         +HORIZON_YEARS = 1
-        +run(ticker, years) list~tuple~
+        +run(ticker, years) list~Result~
+        +load_debt_structure(ticker) DebtStructure
         +load_statements(ticker, years)
         +equity_volatilities(ticker, dates) list~float~
         +write_market_inputs(ticker, dates)
         +solve_and_store_merton(inputs)
         +store_merton_probabilities()
         +solve_and_store_black_cox(inputs)
+        +solve_and_store_monte_carlo()
     }
 
     class plotting {
         +plot_default_probabilities(results, ticker)
         +print_comparison_table(results)
+        +print_term_structure(results)
     }
 
     class sec {
@@ -107,6 +110,8 @@ classDiagram
 
     class debt_structure {
         +DEBT_MODEL
+        +WEB_TOOLS
+        +MAX_CONTINUATIONS = 5
         +find_latest_10k(cik) TenK
         +record_tool() dict
         +extract_debt_structure(ticker, period_end) tuple
@@ -152,8 +157,9 @@ classDiagram
     class monte_carlo {
         +HORIZON_YEARS = 1..5
         +N_PATHS = 20000
-        +step_up_barrier(default_point, ladder, years_since_filing) tuple
-        +default_probabilities(V0, sigma, r, times, levels) dict
+        +STEPS_PER_YEAR = 52
+        +step_up_barrier(default_point, principal_by_year, years_since_10k, balance_sheet_years_after_10k) tuple
+        +default_probabilities(V0, sigma, r, barrier_times, barrier_levels) dict
     }
 
     class volatility {
@@ -168,13 +174,14 @@ classDiagram
     }
 
     class calc {
-        +write_column(column, values_by_id)
+        +write_column(column, values_by_date)
         +compute_default_points()
         +compute_market_caps()
         +remove_rows_without_default_point()
         +load_merton_inputs() list
         +compute_distance_to_default() list~tuple~
-        +load_results() list~tuple~
+        +load_monte_carlo_inputs() list~tuple~
+        +load_results() list~Result~
     }
 
     class connection {
@@ -232,12 +239,13 @@ sequenceDiagram
     CLI->>P: run(ticker, years)
 
     rect rgb(235, 242, 255)
-    note over P,DB: 1. clear, then the one LLM call
+    note over P,DB: 1. clear, then the one Claude request (web research)
     P->>ST: clear_database()
     ST->>DB: TRUNCATE all 5 tables
     P->>EXT: latest 10-K's balance-sheet date (EDGAR submissions)
-    P->>AI: ticker + date; Claude searches and reads the web itself
-    AI-->>P: record_debt_structure tool call: maturities y1-y5 + thereafter, CP, revolver, undrawn lines
+    P->>AI: ticker + balance-sheet date, web_search + web_fetch tools
+    note over AI: Claude searches and reads the web itself<br/>(pause_turn resumed up to 5 times)
+    AI-->>P: record_debt_structure tool call with maturities y1-y5 + thereafter, CP, revolver, undrawn lines
     P->>DB: INSERT debt_structure (skipped on any error)
     loop income, cashflow, balance
         P->>SEC: get_company_financials(ticker, type, years)
@@ -281,7 +289,7 @@ sequenceDiagram
     end
 
     rect rgb(255, 235, 235)
-    note over P,DB: 5. Solve both models on the same inputs
+    note over P,DB: 5. Solve Merton and Black-Cox on the same inputs, then Monte Carlo
     P->>C: load_merton_inputs()
     C-->>P: (date, E, σE, D, r) rows
     P->>M: solve_merton(E, σE, D, r, T=1)
@@ -404,10 +412,13 @@ stateDiagram-v2
         direction LR
         state "Merton" as M
         state "Black-Cox" as BC
+        state "KMV Monte Carlo" as MC
         [*] --> M: solve_merton()
         M --> M_PD: compute_distance_to_default()<br/>dtd_value = N(-DD)
         [*] --> BC: solve_black_cox()
         BC --> BC_PD: bc_default_prob<br/>bc_distance_to_default
+        BC --> MC: solve_and_store_monte_carlo()<br/>uses B-C V_A, sigma_A + 10-K ladder
+        MC --> MC_PD: mc_default_prob_1y..5y<br/>mc_distance_to_default, mc_barrier
     }
 
     Solved --> [*]: load_results() → chart + table

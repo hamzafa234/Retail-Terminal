@@ -24,7 +24,7 @@ flowchart LR
 
         subgraph data["data/"]
             sec["sec.py + sec_tags.py"]
-            debt["debt_structure.py<br/>10-K → Claude"]
+            debt["debt_structure.py<br/>Claude + web search"]
             market["market.py"]
             cal["trading_calendar.py"]
         end
@@ -58,8 +58,8 @@ flowchart LR
     pipeline --> statements & calc & debtdb
     statements & calc & debtdb --> conn --> pg
     sec -- requests --> edgar
-    debt -- "latest 10-K" --> edgar
-    debt -- "anthropic SDK<br/>1 call per run" --> claude
+    debt -- "latest 10-K date" --> edgar
+    debt -- "anthropic SDK<br/>web_search + web_fetch" --> claude
     market -- yfinance --> yahoo
     cal --> nyse
     sec & conn --> config
@@ -108,8 +108,8 @@ classDiagram
     class debt_structure {
         +DEBT_MODEL
         +find_latest_10k(cik) TenK
-        +fetch_10k_text(tenk) str
-        +extract_debt_structure(text, ticker) tuple
+        +record_tool() dict
+        +extract_debt_structure(ticker, period_end) tuple
         +ExtractedDebtStructure
     }
 
@@ -235,9 +235,9 @@ sequenceDiagram
     note over P,DB: 1. clear, then the one LLM call
     P->>ST: clear_database()
     ST->>DB: TRUNCATE all 5 tables
-    P->>EXT: latest 10-K (EDGAR submissions + document)
-    P->>AI: extract debt structure (structured output)
-    AI-->>P: maturities y1-y5 + thereafter, CP, revolver, undrawn lines
+    P->>EXT: latest 10-K's balance-sheet date (EDGAR submissions)
+    P->>AI: ticker + date; Claude searches and reads the web itself
+    AI-->>P: record_debt_structure tool call: maturities y1-y5 + thereafter, CP, revolver, undrawn lines
     P->>DB: INSERT debt_structure (skipped on any error)
     loop income, cashflow, balance
         P->>SEC: get_company_financials(ticker, type, years)

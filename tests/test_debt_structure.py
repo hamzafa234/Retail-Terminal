@@ -1,4 +1,4 @@
-"""Debt-structure extraction, with EDGAR and the Claude API replaced by fakes (no network, no cost)."""
+"""Debt-structure research, with EDGAR and the Claude API replaced by fakes (no network, no cost)."""
 from datetime import date
 from types import SimpleNamespace
 
@@ -12,13 +12,6 @@ EXTRACTED = ds.ExtractedDebtStructure(
     principal_year_5=5, principal_thereafter=6, commercial_paper=7, revolver_drawn=None,
     undrawn_committed_lines=8, notes="test",
 )
-
-
-def test_html_to_text_keeps_visible_text_only():
-    raw = ("<html><head><style>p{}</style><script>var x=1;</script></head><body>"
-           "<ix:header><ix:hidden>HIDDEN XBRL</ix:hidden></ix:header>"
-           "<p>Commercial&nbsp;paper of <b>$2.0</b> billion</p>\n\n<td>2027</td><td>9,991</td></body></html>")
-    assert ds.html_to_text(raw) == "Commercial paper of $2.0 billion 2027 9,991"
 
 
 def test_find_latest_10k_skips_other_forms_and_builds_the_url(monkeypatch):
@@ -46,14 +39,21 @@ def test_find_latest_10k_returns_none_without_a_10k(monkeypatch):
     assert ds.find_latest_10k("1") is None
 
 
-class FakeClient:
-    """Stands in for anthropic.Anthropic: records the request, returns a canned message."""
+PERIOD_END = date(2026, 9, 26)
 
-    def __init__(self, message):
+
+class FakeClient:
+    """Stands in for anthropic.Anthropic: records each request, returns canned messages in order."""
+
+    def __init__(self, *messages):
         self.calls = []
+        replies = list(messages)
         client = self
 
         class Stream:
+            def __init__(self, message):
+                self.message = message
+
             def __enter__(self):
                 return self
 
@@ -61,48 +61,86 @@ class FakeClient:
                 return False
 
             def get_final_message(self):
-                return message
+                return self.message
 
         class Messages:
             def stream(self, **kwargs):
                 client.calls.append(kwargs)
-                return Stream()
+                return Stream(replies.pop(0))
 
         self.beta = SimpleNamespace(messages=Messages())
 
 
-def message(stop_reason="end_turn", parsed=EXTRACTED, model="claude-opus-5-5", category=None):
-    return SimpleNamespace(stop_reason=stop_reason, parsed_output=parsed, model=model,
+def record_block(data=None):
+    return SimpleNamespace(type="tool_use", name=ds.RECORD_TOOL_NAME,
+                           input=(EXTRACTED if data is None else data).model_dump()
+                           if not isinstance(data, dict) else data)
+
+
+def message(stop_reason="tool_use", content=None, model="claude-opus-5-5", category=None):
+    if content is None:
+        content = [SimpleNamespace(type="server_tool_use", name="web_search"), record_block()]
+    return SimpleNamespace(stop_reason=stop_reason, content=content, model=model,
                            stop_details=SimpleNamespace(category=category) if category else None)
 
 
-def test_extract_makes_one_structured_call_with_fallbacks():
+def test_extract_asks_claude_to_search_the_web_and_record_the_answer():
     client = FakeClient(message())
-    result, model = ds.extract_debt_structure("FILING TEXT", "AAPL", client=client)
+    result, model = ds.extract_debt_structure("AAPL", PERIOD_END, client=client)
 
     assert result == EXTRACTED and model == "claude-opus-5-5"
     assert len(client.calls) == 1
     call = client.calls[0]
     assert call["model"] == ds.DEBT_MODEL
-    assert call["output_format"] is ds.ExtractedDebtStructure
     assert call["fallbacks"] == "default"
     assert "server-side-fallback-2026-07-01" in call["betas"]
-    assert "FILING TEXT" in call["messages"][0]["content"]
+    assert "output_format" not in call and "format" not in call["output_config"]   # citations conflict
+    tool_types = {t.get("type") for t in call["tools"]}
+    assert {"web_search_20260209", "web_fetch_20260209"} <= tool_types
+    record = next(t for t in call["tools"] if t.get("name") == ds.RECORD_TOOL_NAME)
+    assert record["strict"] is True and record["input_schema"]["additionalProperties"] is False
+    prompt = call["messages"][0]["content"]
+    assert "AAPL" in prompt and "2026-09-26" in prompt
+
+
+def test_extract_resumes_a_paused_turn_without_a_new_user_message():
+    paused = message(stop_reason="pause_turn", content=[SimpleNamespace(type="server_tool_use", name="web_search")])
+    client = FakeClient(paused, message())
+    result, _ = ds.extract_debt_structure("AAPL", PERIOD_END, client=client)
+
+    assert result == EXTRACTED
+    resumed = client.calls[1]["messages"]
+    assert [m["role"] for m in resumed] == ["user", "assistant"]
+    assert resumed[1]["content"] is paused.content
+
+
+def test_extract_gives_up_after_the_continuation_limit():
+    paused = [message(stop_reason="pause_turn", content=[]) for _ in range(ds.MAX_CONTINUATIONS + 1)]
+    with pytest.raises(RuntimeError, match="still searching"):
+        ds.extract_debt_structure("AAPL", PERIOD_END, client=FakeClient(*paused))
 
 
 def test_extract_reports_the_fallback_model_that_answered():
-    _, model = ds.extract_debt_structure("x", "AAPL", client=FakeClient(message(model="claude-opus-4-8")))
+    _, model = ds.extract_debt_structure("AAPL", PERIOD_END,
+                                         client=FakeClient(message(model="claude-opus-4-8")))
     assert model == "claude-opus-4-8"
 
 
 @pytest.mark.parametrize("msg, error", [
-    (message(stop_reason="refusal", parsed=None, category="cyber"), "declined"),
-    (message(stop_reason="max_tokens", parsed=None), "cut off"),
-    (message(parsed=None), "no structured"),
+    (message(stop_reason="refusal", content=[], category="cyber"), "declined"),
+    (message(stop_reason="max_tokens", content=[]), "cut off"),
+    (message(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="I could not find it.")]),
+     "without recording"),
 ])
 def test_extract_raises_instead_of_returning_bad_data(msg, error):
     with pytest.raises(RuntimeError, match=error):
-        ds.extract_debt_structure("x", "AAPL", client=FakeClient(msg))
+        ds.extract_debt_structure("AAPL", PERIOD_END, client=FakeClient(msg))
+
+
+def test_extract_rejects_tool_input_that_does_not_match_the_schema():
+    bad = message(content=[record_block({"principal_year_1": "lots"})])
+    with pytest.raises(Exception):
+        ds.extract_debt_structure("AAPL", PERIOD_END, client=FakeClient(bad))
 
 
 def test_schema_allows_null_for_undisclosed_amounts():

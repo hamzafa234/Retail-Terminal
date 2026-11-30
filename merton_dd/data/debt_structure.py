@@ -1,18 +1,18 @@
-"""Debt structure from the latest 10-K, extracted by Claude.
+"""Debt structure as of the latest 10-K, researched by Claude on the web.
 
-One LLM call per run: the latest 10-K's text goes to Claude, which returns
-the debt maturity ladder and short-term funding as structured output.
+EDGAR tells us which 10-K is the latest (its balance-sheet date and accession
+number). Claude is given only the company and that date: it finds the figures
+itself with the web search and web fetch server tools, then reports them by
+calling the strict record_debt_structure tool.
 
 The maturity ladder drives the KMV Monte Carlo barrier (models.monte_carlo).
 Merton and Black-Cox still use the constant default point
 H = current liabilities + 0.5 * long-term debt (db.calc.compute_default_points).
 """
-import html
 import os
-import re
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import anthropic
 import requests
@@ -54,14 +54,26 @@ class ExtractedDebtStructure(BaseModel):
                     "filing used, and anything ambiguous or not found.")
 
 
-SYSTEM_PROMPT = """You extract debt structure figures from a company's 10-K annual report.
+SYSTEM_PROMPT = """You research a company's debt structure on the web and report it with the record_debt_structure tool.
 
-Read the filing text and report, as of the balance-sheet date:
+Use web search and web fetch to find the company's 10-K for the fiscal year that ends on the balance-sheet date you are given (SEC EDGAR, the company's investor-relations site, or other reliable sources quoting the filing). Prefer the filing itself over summaries. Report, as of that balance-sheet date:
 - Scheduled principal repayments of debt for each of the next five fiscal years and the total thereafter, from the debt footnote's maturity table. Use principal (face) amounts, not carrying values, and exclude interest, leases and purchase obligations.
 - Short-term borrowings: commercial paper outstanding, and the amount drawn on revolving credit facilities.
 - Undrawn committed credit lines (available capacity under committed facilities).
 
-Convert every amount to whole US dollars: a table "in millions" showing 9,991 means 9991000000. Use null when the filing does not disclose a figure; use 0 only when the filing says the amount is zero or that nothing is outstanding or drawn. Do not estimate or compute figures the filing does not state."""
+Convert every amount to whole US dollars: a table "in millions" showing 9,991 means 9991000000. Use null when the filing does not disclose a figure; use 0 only when the filing says the amount is zero or that nothing is outstanding or drawn. Do not estimate or compute figures the filing does not state, and do not use figures from a different fiscal year.
+
+When you have the figures, call record_debt_structure once. In its notes, name the source URL(s) and the note/table each figure came from."""
+
+RECORD_TOOL_NAME = "record_debt_structure"
+
+# Server tools: Anthropic runs them, so there is no code here to execute them.
+WEB_TOOLS = [
+    {"type": "web_search_20260209", "name": "web_search", "max_uses": 10},
+    {"type": "web_fetch_20260209", "name": "web_fetch", "max_uses": 10},
+]
+
+MAX_CONTINUATIONS = 5   # pause_turn resumes before giving up
 
 
 # ---------------------------------------------------------------------------
@@ -94,55 +106,70 @@ def find_latest_10k(cik: str) -> Optional[TenK]:
     return None
 
 
-def html_to_text(raw: str) -> str:
-    """Visible text of a 10-K's HTML. Drops scripts, styles and the hidden inline-XBRL header."""
-    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw, flags=re.S | re.I)
-    text = re.sub(r"<ix:header>.*?</ix:header>", " ", text, flags=re.S | re.I)
-    text = html.unescape(re.sub(r"<[^>]+>", " ", text))
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def fetch_10k_text(tenk: TenK) -> str:
-    resp = requests.get(tenk.url, headers=config.SEC_HEADERS)
-    resp.raise_for_status()
-    return html_to_text(resp.text)
-
-
 # ---------------------------------------------------------------------------
 # The Claude call
 # ---------------------------------------------------------------------------
 
-def extract_debt_structure(filing_text: str, ticker: str,
+def record_tool() -> Dict[str, Any]:
+    """The custom tool Claude calls with its answer. Strict, so the input matches the schema."""
+    schema = ExtractedDebtStructure.model_json_schema()
+    schema["additionalProperties"] = False
+    return {
+        "name": RECORD_TOOL_NAME,
+        "description": "Record the debt structure figures you found. Call this once, at the end.",
+        "input_schema": schema,
+        "strict": True,
+        "eager_input_streaming": True,
+    }
+
+
+def extract_debt_structure(ticker: str, period_end: date,
                            client: Optional[anthropic.Anthropic] = None
                            ) -> Tuple[ExtractedDebtStructure, str]:
     """
-    One Claude call over the full filing text. Returns (figures, model that answered;
-    a fallback model if the first one declined). Raises RuntimeError if Claude
-    declines or the output is cut off; API errors propagate as anthropic.* exceptions.
+    Claude researches the debt structure on the web as of the 10-K balance-sheet
+    date `period_end`. Returns (figures, model that answered; a fallback model if
+    the first one declined). Raises RuntimeError if Claude declines, is cut off,
+    or never records an answer; API errors propagate as anthropic.* exceptions.
     """
     client = client or anthropic.Anthropic()   # reads ANTHROPIC_API_KEY
-    # Streaming: the filing is ~50-150k tokens, which can be slow to process.
-    with client.beta.messages.stream(
-        model=DEBT_MODEL,
-        max_tokens=16000,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",                   # retry on another model if this one declines
-        output_config={"effort": "high"},      # financial figures: favour accuracy
-        output_format=ExtractedDebtStructure,
-        system=SYSTEM_PROMPT,
-        messages=[{
-            "role": "user",
-            "content": f"<filing ticker=\"{ticker}\">\n{filing_text}\n</filing>\n\n"
-                       "Extract the debt structure from this 10-K.",
-        }],
-    ) as stream:
-        message = stream.get_final_message()
+    messages: List[Dict[str, Any]] = [{
+        "role": "user",
+        "content": f"Company ticker: {ticker}\n"
+                   f"Balance-sheet date of its latest 10-K: {period_end.isoformat()}\n\n"
+                   "Find this company's debt structure as of that date and record it.",
+    }]
+
+    for _ in range(MAX_CONTINUATIONS + 1):
+        # Streaming: searches and fetched pages can make one turn slow.
+        with client.beta.messages.stream(
+            model=DEBT_MODEL,
+            max_tokens=32000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",                   # retry on another model if this one declines
+            output_config={"effort": "high"},      # financial figures: favour accuracy
+            system=SYSTEM_PROMPT,
+            tools=[*WEB_TOOLS, record_tool()],
+            messages=messages,
+        ) as stream:
+            message = stream.get_final_message()
+
+        if message.stop_reason == "pause_turn":
+            # The server-side search loop hit its iteration limit: send the turn back to resume it.
+            messages = [messages[0], {"role": "assistant", "content": message.content}]
+            continue
+        break
+    else:
+        raise RuntimeError("Claude was still searching after the continuation limit.")
 
     if message.stop_reason == "refusal":
         category = message.stop_details.category if message.stop_details else None
-        raise RuntimeError(f"Claude declined to extract the debt structure (category: {category}).")
+        raise RuntimeError(f"Claude declined to research the debt structure (category: {category}).")
     if message.stop_reason == "max_tokens":
         raise RuntimeError("Claude's response was cut off before the debt structure was complete.")
-    if message.parsed_output is None:
-        raise RuntimeError("Claude returned no structured debt data.")
-    return message.parsed_output, message.model
+
+    for block in message.content:
+        if block.type == "tool_use" and block.name == RECORD_TOOL_NAME:
+            # Validate: with eager input streaming the API no longer checks the input for us.
+            return ExtractedDebtStructure.model_validate(block.input), message.model
+    raise RuntimeError("Claude finished without recording a debt structure.")

@@ -51,14 +51,13 @@ FAKE_DEBT = ExtractedDebtStructure(
 
 
 def install_fake_debt_extraction(monkeypatch, extract=None):
-    """Replace the SEC lookups and the Claude call made by pipeline.load_debt_structure."""
+    """Replace the SEC lookup and the Claude call made by pipeline.load_debt_structure."""
     monkeypatch.setattr(pipeline, "lookup_cik", lambda t: "0000000001")
     monkeypatch.setattr(pipeline, "find_latest_10k", lambda cik: TenK(
         accession_number="0000000001-26-000001", period_end=Q1, filing_date=date(2026, 8, 1),
         url="https://example.invalid/10k.htm"))
-    monkeypatch.setattr(pipeline, "fetch_10k_text", lambda tenk: "10-K text")
     monkeypatch.setattr(pipeline, "extract_debt_structure",
-                        extract or (lambda text, ticker: (FAKE_DEBT, "claude-opus-5-5")))
+                        extract or (lambda ticker, period_end: (FAKE_DEBT, "claude-opus-5-5")))
 
 
 @pytest.fixture

@@ -8,8 +8,10 @@ You need [Docker](https://docs.docker.com/get-docker/). Then:
 
 ```bash
 cp .env.example .env              # then edit .env: put your name and email in SEC_USER_AGENT
-docker compose run --rm app       # starts the database, sets up its tables, runs the app
+docker compose run --rm --build app   # builds the app, starts the database, sets up its tables, runs the app
 ```
+
+Use the same command every time. `--build` copies your current code into the app image first. Without it, Docker keeps running the code from the last build, so changes you've made or pulled won't show up. When nothing has changed, the rebuild takes a second or two.
 
 That's it. Two settings in `.env` are yours to fill in:
 
@@ -49,6 +51,7 @@ pytest
 | `tests/test_sec.py` | SEC parsing: tag fallbacks, 10-K/10-Q filtering, year cutoff, gap filling (fake data, no network) |
 | `tests/test_market.py` | next-trading-day prices and back-filled yields (fake yfinance, no network) |
 | `tests/test_bonds.py` | bond search names, picking a bond (and skipping, retrying, FINRA down), spread maths, the bond is chosen before the models run, one combined figure (fake FINRA/FRED, no network) |
+| `tests/test_spreads.py` | spread formula, Merton PD, matching market spreads to valuation dates (stale trades left out), gap and correlation maths |
 | `tests/test_debt_structure.py` | 10-K lookup, the Claude web-search request, `pause_turn` resumes and its failure modes (fake EDGAR and client, no network, no cost) |
 | `tests/test_pipeline.py` | a full run against Postgres (with the Claude step faked); every value lands on the right date even with id gaps and deleted rows; the ladder reaches the right rows |
 
@@ -85,6 +88,7 @@ merton_dd/
 └── models/
     ├── merton.py          Merton + Black–Cox: solvers, default probabilities
     ├── monte_carlo.py     KMV Monte Carlo: step-up barrier from the debt ladder
+    ├── spreads.py         model-implied credit spreads, compared with the bond's market spread
     └── volatility.py      annualized equity volatility
 ```
 
@@ -124,7 +128,7 @@ Nothing is ever matched up by list position or by surrogate `id`. `build_calc_ro
 
 The latest-trading-day row in `calc` has no filing of its own: its `filing_date` is the most recent filing, so it uses that quarter's share count and default point with the current share price. The statement tables only ever hold real SEC filings.
 
-The app applies `db/schema.sql` every time it starts (`merton_dd/db/schema.py`), creating the database and any missing tables or columns, so a new or older database is brought up to date with nothing to run by hand. Every statement in it is `if not exists`, so on an up-to-date database it does nothing. A database from before `calc` was keyed by date can't be upgraded in place: recreate it with `docker compose down -v && docker compose up -d db` (this wipes the volume; the app clears its tables on every run anyway).
+The app applies `db/schema.sql` every time it starts (`merton_dd/db/schema.py`), creating the database and any missing tables or columns, so a new or older database is brought up to date with nothing to run by hand. Every statement in it is `if not exists`, so on an up-to-date database it does nothing. A database from before `calc` was keyed by date can't be upgraded in place: recreate it with `docker compose down -v`, then run the app again. This wipes the database volume, which loses nothing in practice: the app clears its tables on every run anyway.
 
 ## Merton and Black–Cox
 
@@ -192,6 +196,7 @@ After the models finish, the bond's daily closing yield is downloaded from FINRA
 - **One figure, two charts on the same date axis**: the three models' 1-year PDs on top, and underneath the bond's spread over Treasuries (bp, left axis) with the bond and Treasury yields (%, right axis).
 - The comparison table gains a **Spread bp** column: the spread on each valuation date (last trade on or before it).
 - A short summary: latest yield, Treasury and spread, the range, and the change over 1 month, 3 months and 1 year.
+- **Model vs market spreads**: each model's credit spread for the same bond, next to the market's, on every valuation date (a third chart and a table), then how well each model tracks the market. See [Model-implied spreads](#model-implied-spreads).
 
 Spreads use the last trade's yield each day, so thinly traded bonds are noisy, and callable bonds are compared on yield to maturity. No API key is needed. If FINRA or FRED can't be reached, the bond part is skipped and the models are shown on their own.
 
@@ -200,3 +205,29 @@ The same module still runs on its own, with its own terminal charts and options 
 ```bash
 python -m merton_dd.data.bonds --search "Apple"
 ```
+
+## Model-implied spreads
+
+The models give default probabilities and the bond market gives a spread, so to compare them each model's probability is turned into the spread it implies for the chosen bond (`merton_dd/models/spreads.py`):
+
+```
+spread = −ln(1 − LGD × Q(T)) / T
+```
+
+- **T** is the bond's remaining maturity on each valuation date, so the model answers the same question the bond's price does.
+- **Q(T)** is each model's cumulative risk-neutral default probability by T, from its own solved asset value and volatility: Merton N(−d₂), Black–Cox first passage, and the Monte Carlo simulated out to T (its barrier steps up only within the 10-K ladder's 5 years, then stays flat). Risk-neutral is the right measure here, because bond prices include investors' compensation for risk.
+- **LGD** (loss given default) is 60%, about average for senior unsecured bonds (`spreads.LGD`).
+
+This is a zero-coupon bond that loses LGD of its value on default before T, written as a yield over Treasuries. All three models go through the same formula, so they differ only in their default probabilities.
+
+Each valuation date is matched with the bond's spread from the last trade on or before it, at most 10 days old (`MAX_STALE_DAYS`); dates without one are left out of the statistics. For each model the output gives:
+
+| Column | Meaning |
+|---|---|
+| Model avg / Market avg | average spread over the matched dates (bp) |
+| Avg gap | model − market (bp); negative = the model prices less credit risk than the market |
+| Avg error | average size of the gap (bp) |
+| Corr level | correlation of the two spreads |
+| Corr change | correlation of their changes from one date to the next: does the model move when the market moves? |
+
+Expect the models to come in below the market. Market spreads also pay for liquidity, taxes and jump risk (the "credit spread puzzle"), so how well a model *moves with* the market says more than whether its level matches. Valuation dates are quarterly filings plus the latest close, so there are about four comparisons per year of data.

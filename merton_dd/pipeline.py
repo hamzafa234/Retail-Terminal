@@ -8,6 +8,7 @@ from datetime import date
 from typing import List, Optional, Tuple
 
 import numpy as np
+import pandas as pd
 
 from merton_dd.data.market import closes_on, get_closing_prices, get_price_history, get_treasury_yields
 from merton_dd.data.debt_structure import (
@@ -27,7 +28,7 @@ from merton_dd.models.merton import (
     solve_black_cox,
     solve_merton,
 )
-from merton_dd.models import monte_carlo
+from merton_dd.models import monte_carlo, spreads
 from merton_dd.models.volatility import annualized_volatility
 
 HORIZON_YEARS = 1
@@ -137,6 +138,20 @@ def solve_and_store_black_cox(inputs) -> None:
     calc_db.write_column("bc_default_prob", ((d, round(float(p), 4)) for d, p in _known(dates, pds)))
 
 
+def _monte_carlo_barrier(row) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """(barrier times, levels, has_ladder) for one load_monte_carlo_inputs() row."""
+    d, filing, _V, _sigma, _r, default_point, debt_period, *ladder = row
+    principal = dict(zip((2, 3, 4, 5), ladder)) if debt_period is not None else None
+    has_ladder = principal is not None and any(v is not None for v in principal.values())
+    times, levels = monte_carlo.step_up_barrier(
+        float(default_point),
+        {k: float(v) for k, v in principal.items() if v is not None} if has_ladder else None,
+        years_since_10k=(d - debt_period).days / 365.25 if has_ladder else 0.0,
+        balance_sheet_years_after_10k=(filing - debt_period).days / 365.25 if has_ladder else 0.0,
+    )
+    return times, levels, has_ladder
+
+
 def solve_and_store_monte_carlo() -> None:
     """
     KMV Monte Carlo: Black-Cox's solved asset value and volatility, simulated
@@ -145,15 +160,9 @@ def solve_and_store_monte_carlo() -> None:
     """
     columns = {h: [] for h in monte_carlo.HORIZON_YEARS}
     dds, barriers = [], []
-    for (d, filing, V, sigma, r, default_point, debt_period, *ladder) in calc_db.load_monte_carlo_inputs():
-        principal = dict(zip((2, 3, 4, 5), ladder)) if debt_period is not None else None
-        has_ladder = principal is not None and any(v is not None for v in principal.values())
-        times, levels = monte_carlo.step_up_barrier(
-            float(default_point),
-            {k: float(v) for k, v in principal.items() if v is not None} if has_ladder else None,
-            years_since_10k=(d - debt_period).days / 365.25 if has_ladder else 0.0,
-            balance_sheet_years_after_10k=(filing - debt_period).days / 365.25 if has_ladder else 0.0,
-        )
+    for row in calc_db.load_monte_carlo_inputs():
+        d, _filing, V, sigma, r = row[:5]
+        times, levels, has_ladder = _monte_carlo_barrier(row)
         pds = monte_carlo.default_probabilities(float(V), float(sigma), float(r), times, levels)
         for h in monte_carlo.HORIZON_YEARS:
             columns[h].append((d, round(pds[h], 4)))
@@ -164,6 +173,44 @@ def solve_and_store_monte_carlo() -> None:
         calc_db.write_column(f"mc_default_prob_{h}y", values)
     calc_db.write_column("mc_distance_to_default", [(d, v) for d, v in dds if v is not None])
     calc_db.write_column("mc_barrier", barriers)
+
+
+def model_spreads(maturity: date, lgd: float = spreads.LGD) -> pd.DataFrame:
+    """
+    Each model's credit spread (bp) for a bond maturing on `maturity`, on every
+    valuation date in calc that is before it. Uses each model's solved asset value
+    and volatility and its cumulative risk-neutral PD to the bond's maturity
+    (models.spreads). Columns: years_left, merton_bp, black_cox_bp, mc_bp (NaN
+    where that model has no solution); indexed by date, oldest first.
+
+    The Monte Carlo barrier steps up only within the 10-K ladder's 5 years; past
+    that it stays at its last level.
+    """
+    rows: dict = {}
+    for d, V, s, V_bc, s_bc, r, H in calc_db.load_spread_inputs():
+        T = (maturity - d).days / 365.25
+        if T < 1 / monte_carlo.STEPS_PER_YEAR:   # matured, or under a week left
+            continue
+        merton = (spreads.spread_bp(spreads.merton_default_probability(V, s, H, r, T), T, lgd)
+                  if V and s else np.nan)
+        black_cox = (spreads.spread_bp(float(black_cox_default_probability(V_bc, s_bc, H, T, r)), T, lgd)
+                     if V_bc and s_bc else np.nan)
+        rows[d] = {"years_left": T, "merton_bp": merton, "black_cox_bp": black_cox, "mc_bp": np.nan}
+
+    for row in calc_db.load_monte_carlo_inputs():
+        d, _filing, V, sigma, r = row[:5]
+        if d not in rows:
+            continue
+        T = rows[d]["years_left"]
+        times, levels, _ = _monte_carlo_barrier(row)
+        pd_T = monte_carlo.default_probabilities(float(V), float(sigma), float(r), times, levels,
+                                                 horizons=(T,))[T]
+        rows[d]["mc_bp"] = spreads.spread_bp(pd_T, T, lgd)
+
+    frame = pd.DataFrame.from_dict(rows, orient="index",
+                                   columns=["years_left", "merton_bp", "black_cox_bp", "mc_bp"])
+    frame.index = pd.to_datetime(frame.index)
+    return frame.sort_index()
 
 
 def run(ticker: str, years: int) -> List[calc_db.Result]:

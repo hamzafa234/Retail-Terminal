@@ -244,3 +244,36 @@ def test_flat_monte_carlo_matches_black_cox(run_result):
         if r.mc_barrier == "flat":
             assert r.mc_pd == pytest.approx(r.black_cox_pd, abs=0.01)
 
+
+
+# --- model-implied spreads for a chosen bond -------------------------------------
+
+def test_model_spreads_cover_every_row_before_the_bond_matures(run_result):
+    maturity = date(2031, 6, 30)
+    frame = pipeline.model_spreads(maturity)
+    assert [d.date() for d in frame.index] == [Q4, Q1, LATEST]        # oldest first
+    assert frame.loc[str(LATEST), "years_left"] == pytest.approx((maturity - LATEST).days / 365.25)
+    for col in ("merton_bp", "black_cox_bp", "mc_bp"):
+        assert (frame[col] >= 0).all() and frame[col].notna().all()
+
+
+def test_rows_on_or_after_maturity_are_left_out(run_result):
+    frame = pipeline.model_spreads(date(2026, 8, 1))                 # after Q1, before LATEST
+    assert [d.date() for d in frame.index] == [Q4, Q1]
+    assert pipeline.model_spreads(date(2026, 7, 3)).index.date.tolist() == [Q4]   # Q1: under a week left
+
+
+def test_flat_monte_carlo_spread_matches_black_cox(run_result):
+    """Same assets, same flat barrier: only simulation error separates the two spreads."""
+    results, _, _ = run_result
+    frame = pipeline.model_spreads(date(2031, 6, 30))
+    flat = [r.date for r in results if r.mc_barrier == "flat"]
+    assert flat
+    for d in flat:
+        row = frame.loc[str(d)]
+        assert row["mc_bp"] == pytest.approx(row["black_cox_bp"], rel=0.05, abs=2)
+
+
+def test_higher_lgd_gives_wider_spreads(run_result):
+    low, high = (pipeline.model_spreads(date(2031, 6, 30), lgd=x) for x in (0.4, 0.8))
+    assert (high["black_cox_bp"] >= low["black_cox_bp"]).all()

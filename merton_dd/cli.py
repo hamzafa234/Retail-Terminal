@@ -16,6 +16,7 @@ from merton_dd.plotting import (
     plot_default_probabilities,
     print_bond_summary,
     print_comparison_table,
+    print_spread_comparison,
     print_term_structure,
 )
 
@@ -124,11 +125,18 @@ def main() -> None:
         except (bonds.BondDataError, requests.RequestException) as e:
             print(f"Bond chart skipped ({type(e).__name__}): {e}")
 
-    plot_default_probabilities(results, ticker, bond, spread)
+    model_spreads = None
+    if spread is not None:
+        print(f"Pricing the bond with each model (spread to its {bond.maturity:%Y-%m-%d} maturity)...")
+        model_spreads = pipeline.model_spreads(bond.maturity.date())
+
+    plot_default_probabilities(results, ticker, bond, spread, model_spreads=model_spreads)
     print_comparison_table(results, spread)
     print_term_structure(results)
     if spread is not None:
         print_bond_summary(bond, spread)
+        if model_spreads is not None and not model_spreads.empty:
+            print_spread_comparison(model_spreads, spread)
 
 
 if __name__ == "__main__":

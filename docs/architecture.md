@@ -34,6 +34,7 @@ flowchart LR
             merton["merton.py"]
             vol["volatility.py"]
             mc["monte_carlo.py"]
+            spreads["spreads.py<br/>model-implied spreads"]
         end
 
         subgraph db["db/"]
@@ -62,7 +63,8 @@ flowchart LR
     cli -- "on start" --> schemapy --> conn
     bonds --> finra & fred
     pipeline --> sec & market & cal & debt
-    pipeline --> merton & vol & mc
+    pipeline --> merton & vol & mc & spreads
+    plotting --> spreads
     pipeline --> statements & calc & debtdb
     statements & calc & debtdb --> conn --> pg
     sec -- requests --> edgar
@@ -102,11 +104,13 @@ classDiagram
         +store_merton_probabilities()
         +solve_and_store_black_cox(inputs)
         +solve_and_store_monte_carlo()
+        +model_spreads(maturity, lgd) DataFrame
     }
 
     class plotting {
-        +plot_default_probabilities(results, ticker, bond, spread)
+        +plot_default_probabilities(results, ticker, bond, spread, model_spreads)
         +print_comparison_table(results, spread)
+        +print_spread_comparison(model_spreads, spread)
         +print_term_structure(results)
         +print_bond_summary(bond, spread)
         +spread_on(spread, day) float
@@ -187,6 +191,15 @@ classDiagram
         +default_probabilities(V0, sigma, r, barrier_times, barrier_levels) dict
     }
 
+    class spreads {
+        +LGD = 0.60
+        +MAX_STALE_DAYS = 10
+        +merton_default_probability(V, sigma, D, r, T) float
+        +spread_bp(default_probability, T, lgd) float
+        +align(model, market) DataFrame
+        +compare(model_bp, market_bp) dict
+    }
+
     class volatility {
         +TRADING_DAYS_PER_YEAR = 252
         +annualized_volatility(prices) float
@@ -206,6 +219,7 @@ classDiagram
         +load_merton_inputs() list
         +compute_distance_to_default() list~tuple~
         +load_monte_carlo_inputs() list~tuple~
+        +load_spread_inputs() list~tuple~
         +load_results() list~Result~
     }
 
@@ -241,6 +255,8 @@ classDiagram
     pipeline --> merton
     pipeline --> volatility
     pipeline --> monte_carlo
+    pipeline --> spreads
+    plotting --> spreads
     pipeline --> statements
     pipeline --> calc
     sec --> sec_tags
@@ -361,9 +377,14 @@ sequenceDiagram
     CLI->>B: fetch_spread(bond, oldest result date, today)
     B->>FIN: daily yields (FINRA) + Treasury curve (FRED)
     B-->>CLI: bond yield, matching Treasury, spread bp per day
+    CLI->>P: model_spreads(bond maturity)
+    P->>C: load_spread_inputs() + load_monte_carlo_inputs()
+    P->>M: each model's PD to the bond's maturity -> spread = -ln(1 - LGD x PD) / T
+    P-->>CLI: model spreads (bp) per valuation date
     end
-    CLI->>U: one figure, 3 model PDs on top and bond spread + yields below (same dates)
+    CLI->>U: one figure: 3 model PDs, bond spread + yields, model vs market spread (same dates)
     CLI->>U: comparison table (+ spread column), term structure, bond summary
+    CLI->>U: model vs market spread table + gap, error, correlations
 ```
 
 ---
@@ -495,7 +516,7 @@ flowchart LR
         vol[("volume: pgdata")]
     end
 
-    term -- "docker compose run --rm app" --> app
+    term -- "docker compose run --rm --build app" --> app
     envf -. "env_file (optional)" .-> app
     envf -. "DB_* or defaults<br/>→ POSTGRES_*" .-> dbs
     app -- "DB_HOST=db:5432<br/>(waits for healthy)" --> dbs

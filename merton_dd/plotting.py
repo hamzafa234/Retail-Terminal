@@ -6,6 +6,7 @@ import pandas as pd
 import plotext as plt
 
 from merton_dd.db.calc import Result
+from merton_dd.models.spreads import LGD, MAX_STALE_DAYS, align, compare
 
 if TYPE_CHECKING:
     from merton_dd.data.bonds import Bond
@@ -50,13 +51,34 @@ def _plot_bond(bond: "Bond", spread: pd.DataFrame) -> None:
     plt.ylabel("Yield (%)", yside="right")
 
 
+SPREAD_SERIES = (("merton_bp", "Merton", "blue", "hd"),
+                 ("black_cox_bp", "Black-Cox", "red", "dot"),
+                 ("mc_bp", "KMV Monte Carlo", "green", "sd"))
+
+
+def _plot_spreads(spread: pd.DataFrame, model: pd.DataFrame, lgd: float) -> None:
+    """The market spread (daily) and each model's spread (on its valuation dates), in bp."""
+    plt.plot([d.strftime("%Y-%m-%d") for d in spread.index], spread["spread_bp"].tolist(),
+             label="Market spread", color="magenta", marker="braille")
+    for field, label, color, marker in SPREAD_SERIES:
+        s = model[field].dropna()
+        if not s.empty:
+            plt.plot([d.strftime("%Y-%m-%d") for d in s.index], s.tolist(),
+                     label=f"{label} spread", color=color, marker=marker)
+    plt.title(f"Model-implied vs market spread to the bond's maturity (bp, LGD {lgd:.0%})")
+    plt.ylabel("Spread (bp)")
+
+
 def plot_default_probabilities(results: Sequence[Result], ticker: str = "",
                                bond: Optional["Bond"] = None,
-                               spread: Optional[pd.DataFrame] = None) -> None:
+                               spread: Optional[pd.DataFrame] = None,
+                               model_spreads: Optional[pd.DataFrame] = None,
+                               lgd: Optional[float] = None) -> None:
     """
     The three models' 1-year default probabilities. With a bond, its spread and
     yields are drawn underneath in the same figure, on the same date axis, so
-    the models and the market can be read off together.
+    the models and the market can be read off together. With model spreads too,
+    a third chart puts each model's implied spread on the market spread.
     """
     plt.clear_figure()
     if bond is None or spread is None or spread.empty:
@@ -68,9 +90,12 @@ def plot_default_probabilities(results: Sequence[Result], ticker: str = "",
 
     dates = [r.date for r in results] + [d.date() for d in spread.index]
     lo, hi = (plt.string_to_time(f"{d:%Y-%m-%d}", DATE_FORM) for d in (min(dates), max(dates)))
-    plt.subplots(2, 1)
-    plt.plotsize(plt.terminal_width(), max(plt.terminal_height() - 2, 46))
-    for row, draw in ((1, lambda: _plot_models(results, ticker)), (2, lambda: _plot_bond(bond, spread))):
+    charts = [lambda: _plot_models(results, ticker), lambda: _plot_bond(bond, spread)]
+    if model_spreads is not None and not model_spreads.empty:
+        charts.append(lambda: _plot_spreads(spread, model_spreads, lgd if lgd is not None else LGD))
+    plt.subplots(len(charts), 1)
+    plt.plotsize(plt.terminal_width(), max(plt.terminal_height() - 2, 23 * len(charts)))
+    for row, draw in enumerate(charts, start=1):
         plt.subplot(row, 1)
         plt.date_form(DATE_FORM)
         draw()
@@ -146,3 +171,40 @@ def print_bond_summary(bond: "Bond", spread: pd.DataFrame) -> None:
         past = s[s.index <= s.index[-1] - pd.Timedelta(days=days)]
         if not past.empty:
             print(f"  change over {label:<8} {s.iloc[-1] - past.iloc[-1]:+.0f} bp")
+
+
+def print_spread_comparison(model_spreads: pd.DataFrame, spread: pd.DataFrame, lgd: float = LGD) -> None:
+    """
+    Each model's implied spread next to the market's on every valuation date, then
+    how well each model tracks the market: average gap, average error, and the
+    correlation of levels and of date-to-date changes.
+    """
+    rows = align(model_spreads, spread)
+    print()
+    print(f"Model-implied vs market spread to the bond's maturity (bp, LGD {lgd:.0%})")
+    header = f"{'Date':<12}{'Years left':>11}{'Market':>9}{'Merton':>9}{'B-C':>9}{'MC':>9}"
+    print(header)
+    print("-" * len(header))
+    for d, r in rows.sort_index(ascending=False).iterrows():
+        cells = [r["market_bp"], r["merton_bp"], r["black_cox_bp"], r["mc_bp"]]
+        print(f"{d:%Y-%m-%d}  {r['years_left']:>9.1f}"
+              + "".join(f"{_fmt(None if pd.isna(v) else v, '.0f'):>9}" for v in cells))
+
+    print()
+    header = (f"{'Model':<17}{'Dates':>6}{'Model avg':>11}{'Market avg':>12}{'Avg gap':>9}"
+              f"{'Avg error':>11}{'Corr level':>12}{'Corr change':>13}")
+    print(header)
+    print("-" * len(header))
+    for field, label, _, _ in SPREAD_SERIES:
+        m = compare(rows[field], rows["market_bp"])
+        stat = lambda k, spec: _fmt(None if pd.isna(m[k]) else m[k], spec)
+        print(f"{label:<17}{m['n']:>6}{stat('mean_model', '.0f'):>11}{stat('mean_market', '.0f'):>12}"
+              f"{stat('mean_gap', '+.0f'):>9}{stat('mae', '.0f'):>11}"
+              f"{stat('corr_levels', '.2f'):>12}{stat('corr_changes', '.2f'):>13}")
+    print()
+    print("Model spread = -ln(1 - LGD x PD) / T, with PD each model's risk-neutral probability of")
+    print("default before the bond matures (T years). Market = the bond's G-spread, last trade on or")
+    print(f"before the date and at most {MAX_STALE_DAYS} days old. Avg gap < 0: the model prices less")
+    print("credit risk than the market. Corr change: do the model and the market move together?")
+    print("Structural models usually come in below market spreads, which also pay for liquidity,")
+    print("taxes and jump risk (the 'credit spread puzzle'), so co-movement matters more than level.")

@@ -159,16 +159,23 @@ def test_bond_is_chosen_before_the_models_run_and_charts_print_together(monkeypa
     monkeypatch.setattr(cli, "choose_bond", lambda t: (order.append("choose bond"), (bond, FakeTrace()))[1])
     monkeypatch.setattr(cli.pipeline, "run", lambda t, y: (order.append("run models"), RESULTS)[1])
     monkeypatch.setattr(bonds, "fetch_spread", lambda b, start, end, trace: (order.append("fetch spread"), (spread, ""))[1])
-    drawn = {}
+    model = pd.DataFrame({"years_left": [3.3], "merton_bp": [20.0], "black_cox_bp": [40.0], "mc_bp": [45.0]},
+                         index=pd.to_datetime(["2026-10-19"]))
+    monkeypatch.setattr(cli.pipeline, "model_spreads",
+                        lambda maturity: (order.append(f"price bond to {maturity}"), model)[1])
+    drawn, compared = {}, {}
     monkeypatch.setattr(cli, "plot_default_probabilities",
-                        lambda results, ticker, b, s: drawn.update(bond=b, spread=s))
+                        lambda results, ticker, b, s, model_spreads=None: drawn.update(
+                            bond=b, spread=s, model=model_spreads))
+    monkeypatch.setattr(cli, "print_spread_comparison", lambda m, s: compared.update(model=m, spread=s))
     for name in ("print_comparison_table", "print_term_structure", "print_bond_summary"):
         monkeypatch.setattr(cli, name, lambda *a: None)
 
     cli.main()
 
-    assert order == ["choose bond", "run models", "fetch spread"]
-    assert drawn["bond"] is bond and drawn["spread"] is spread
+    assert order == ["choose bond", "run models", "fetch spread", "price bond to 2030-02-15"]
+    assert drawn["bond"] is bond and drawn["spread"] is spread and drawn["model"] is model
+    assert compared["model"] is model and compared["spread"] is spread
 
 
 # --- the combined chart and table ------------------------------------------------
@@ -220,3 +227,38 @@ def test_comparison_table_adds_the_spread_column_only_with_a_bond(capsys):
     plotting.print_comparison_table(RESULTS)
     without = capsys.readouterr().out
     assert "Spread bp" in with_bond and "Spread bp" not in without
+
+
+def model_frame():
+    idx = pd.to_datetime(["2026-07-15", "2026-08-14", "2026-09-15", "2026-10-15"])
+    return pd.DataFrame({"years_left": [3.6, 3.5, 3.4, 3.3], "merton_bp": [20.0, 25.0, 22.0, 30.0],
+                         "black_cox_bp": [40.0, 48.0, 44.0, 55.0], "mc_bp": [42.0, 50.0, 47.0, np.nan]},
+                        index=idx)
+
+
+def test_model_spreads_get_their_own_chart_on_the_same_dates(monkeypatch):
+    shown, grids, drawn = [], [], {}
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.build()))
+    subplots = plt.subplots
+    monkeypatch.setattr(plt, "subplots", lambda rows, cols: (grids.append(rows), subplots(rows, cols)))
+    spreads_chart = plotting._plot_spreads
+    monkeypatch.setattr(plotting, "_plot_spreads",
+                        lambda spread, model, lgd: (drawn.update(model=model, lgd=lgd),
+                                                    spreads_chart(spread, model, lgd)))
+    bond = bonds.bond_from_row(BOND_ROWS.iloc[0])
+    model = model_frame()
+    plotting.plot_default_probabilities(RESULTS, "TST", bond, spread_frame(), model_spreads=model)
+
+    assert grids == [3] and len(shown) == 1        # PDs, bond, model vs market: one figure
+    assert drawn["model"] is model and drawn["lgd"] == plotting.LGD
+
+
+def test_spread_comparison_table_and_metrics(capsys):
+    spread = spread_frame()                         # flat 60 bp market spread
+    plotting.print_spread_comparison(model_frame(), spread)
+    out = capsys.readouterr().out
+    assert "2026-10-15" in out and "Avg gap" in out
+    merton = next(line for line in out.splitlines() if line.startswith("Merton "))
+    assert merton.split()[1:5] == ["4", "24", "60", "-36"]   # dates, model avg, market avg, gap
+    mc = next(line for line in out.splitlines() if line.startswith("KMV Monte Carlo"))
+    assert mc.split()[3] == "3"                              # the NaN date is left out

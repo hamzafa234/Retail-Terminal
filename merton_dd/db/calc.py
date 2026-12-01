@@ -143,6 +143,25 @@ def load_monte_carlo_inputs() -> List[Tuple]:
     return rows
 
 
+def load_spread_inputs() -> List[Tuple]:
+    """
+    Per row with a default point and rate, newest first:
+    (statement_date, merton V_A, merton sigma_A, black-cox V_A, black-cox sigma_A, r, default_point)
+    as floats, None where that model has no solution for the row.
+    """
+    rows: List = []
+    with transaction() as cur:
+        cur.execute("""
+            SELECT statement_date, market_val_assets, asset_vol, bc_market_val_assets, bc_asset_vol,
+                   riskfreerate, default_point
+            FROM calc
+            WHERE riskfreerate IS NOT NULL AND default_point > 0
+            ORDER BY statement_date DESC;
+        """)
+        rows = cur.fetchall()
+    return [(r[0], *(_float_or_none(v) for v in r[1:])) for r in rows]
+
+
 def _float_or_none(x) -> Optional[float]:
     return None if x is None else float(x)
 
